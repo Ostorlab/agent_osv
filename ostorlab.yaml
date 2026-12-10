@@ -7,6 +7,9 @@ license: Apache-2.0
 in_selectors:
   - v3.asset.file
   - v3.fingerprint.file
+  - v3.fingerprint.domain_name.service.library
+  - v3.fingerprint.ip.v4.service.library
+  - v3.fingerprint.ip.v6.service.library
   - v3.asset.link
   - v3.asset.repository
   - v3.asset.file.repository_archive

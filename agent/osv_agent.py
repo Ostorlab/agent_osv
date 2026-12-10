@@ -1,5 +1,6 @@
 """OSV agent implementation"""
 
+import collections
 import json
 import logging
 import mimetypes
@@ -17,7 +18,7 @@ from ostorlab.agent import definitions as agent_definitions
 from ostorlab.agent.message import message as m
 from ostorlab.agent.mixins import agent_report_vulnerability_mixin
 from ostorlab.agent.mixins import agent_report_vulnerability_mixin as vuln_mixin
-from ostorlab.assets import android_store, domain_name, ios_store
+from ostorlab.assets import android_store, domain_name, ios_store, ipv4, ipv6
 from ostorlab.assets import repository as repository_asset
 from ostorlab.assets import repository_archive as repository_archive_asset
 from ostorlab.runtimes import definitions as runtime_definitions
@@ -60,6 +61,21 @@ OSV_ECOSYSTEM_MAPPING = {
     "IOS_FRAMEWORK": ["SwiftURL"],
     "ELF_LIBRARY": ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
     "MACHO_LIBRARY": ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami", "SwiftURL"],
+    # Wappalyzer sends its category name as the library type.
+    "JavaScript libraries": ["npm"],
+    "JavaScript frameworks": ["npm"],
+    "UI frameworks": ["npm"],
+}
+
+# npm package names of web libraries whose display name the generic rule does not convert.
+NPM_PACKAGE_NAME_OVERRIDES = {
+    "angular": "@angular/core",
+    "angularjs": "angular",
+    "chart.js": "chart.js",
+    "datatables": "datatables.net",
+    "ember.js": "ember-source",
+    "foundation": "foundation-sites",
+    "video.js": "video.js",
 }
 
 FILE_TYPE_BLACKLIST = (
@@ -90,7 +106,16 @@ FILE_TYPE_BLACKLIST = (
 ASSETS_CODE_PATH = "/code"
 ASSET_DIRECTORY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 REPOSITORY_SELECTOR = "v3.asset.repository"
+OSV_API_CACHE_MAX_SIZE = 1024
 REPOSITORY_ARCHIVE_SELECTOR = "v3.asset.file.repository_archive"
+DOMAIN_NAME_SERVICE_LIBRARY_SELECTOR = "v3.fingerprint.domain_name.service.library"
+IPV4_SERVICE_LIBRARY_SELECTOR = "v3.fingerprint.ip.v4.service.library"
+IPV6_SERVICE_LIBRARY_SELECTOR = "v3.fingerprint.ip.v6.service.library"
+SERVICE_LIBRARY_SELECTORS = (
+    DOMAIN_NAME_SERVICE_LIBRARY_SELECTOR,
+    IPV4_SERVICE_LIBRARY_SELECTOR,
+    IPV6_SERVICE_LIBRARY_SELECTOR,
+)
 
 REPOSITORY_DIR_BLACKLIST = {
     ".git",
@@ -403,6 +428,35 @@ def _get_file_type(content: bytes, path: str | None) -> str:
         return file_split
 
 
+def _npm_package_name(display_name: str) -> str:
+    """Return the npm package name of a web library display name, e.g. `Moment.js` -> `moment`."""
+    name = display_name.strip().lower()
+    override = NPM_PACKAGE_NAME_OVERRIDES.get(name)
+    if override is not None:
+        return override
+    name = name.removesuffix(".js")
+    return "-".join(name.split())
+
+
+def _service_asset(
+    message: m.Message,
+) -> domain_name.DomainName | ipv4.IPv4 | ipv6.IPv6 | None:
+    """Return the domain name or IP asset that a service library fingerprint was found on."""
+    if message.selector == DOMAIN_NAME_SERVICE_LIBRARY_SELECTOR:
+        name = message.data.get("name")
+        if name is None:
+            return None
+        return domain_name.DomainName(name=str(name))
+
+    host = message.data.get("host")
+    if host is None:
+        return None
+    mask = message.data.get("mask")
+    if message.selector == IPV4_SERVICE_LIBRARY_SELECTOR:
+        return ipv4.IPv4(host=str(host), version=4, mask=mask)
+    return ipv6.IPv6(host=str(host), version=6, mask=mask)
+
+
 def _prepare_vulnerability_location(
     message: m.Message,
     path: str | None = None,
@@ -418,6 +472,8 @@ def _prepare_vulnerability_location(
     """
     asset: (
         domain_name.DomainName
+        | ipv4.IPv4
+        | ipv6.IPv6
         | ios_store.IOSStore
         | android_store.AndroidStore
         | repository_asset.Repository
@@ -462,6 +518,17 @@ def _prepare_vulnerability_location(
                 vuln_mixin.VulnerabilityLocationMetadata(
                     metadata_type=vuln_mixin.MetadataType.URL,
                     value=url,
+                )
+            )
+
+    elif message.selector in SERVICE_LIBRARY_SELECTORS:
+        asset = _service_asset(message)
+        port = message.data.get("port")
+        if port is not None:
+            metadata.append(
+                vuln_mixin.VulnerabilityLocationMetadata(
+                    metadata_type=vuln_mixin.MetadataType.PORT,
+                    value=str(port),
                 )
             )
 
@@ -517,6 +584,34 @@ class OSVAgent(
         self._scope_urls_pattern = _compile_scope_urls_regex(
             self.args.get("scope_urls_regex")
         )
+        self._osv_api_results: collections.OrderedDict[
+            tuple[str, str, str | None], dict[str, typing.Any]
+        ] = collections.OrderedDict()
+
+    def _query_osv_api(
+        self, package_name: str, version: str, ecosystem: str | None
+    ) -> dict[str, typing.Any] | None:
+        """Query the OSV API, reusing the latest answers for the same package, version and ecosystem."""
+        key = (package_name, version, ecosystem)
+        cached = self._osv_api_results.get(key)
+        if cached is not None:
+            self._osv_api_results.move_to_end(key)
+            return cached
+        try:
+            result = osv_service_api.query_osv_api(
+                package_name=package_name, version=version, ecosystem=ecosystem
+            )
+        except requests.RequestException as e:
+            logger.warning(
+                "OSV API query for %s@%s failed: %s", package_name, version, e
+            )
+            return None
+        if result is None:
+            return None
+        self._osv_api_results[key] = result
+        if len(self._osv_api_results) > OSV_API_CACHE_MAX_SIZE:
+            self._osv_api_results.popitem(last=False)
+        return result
 
     def _is_link_in_scope(self, message: m.Message) -> bool:
         """Check whether the URL of a link message matches the scope regex, without its `user:password@` part.
@@ -544,8 +639,11 @@ class OSVAgent(
         if message.selector.startswith("v3.asset") is True:
             self._process_asset(message)
 
-        elif message.selector.startswith("v3.fingerprint.file") is True:
-            self._process_fingerprint_file(message)
+        elif (
+            message.selector.startswith("v3.fingerprint.file") is True
+            or message.selector in SERVICE_LIBRARY_SELECTORS
+        ):
+            self._process_fingerprint_library(message)
 
     def _emit_vulnerabilities(
         self,
@@ -789,8 +887,8 @@ class OSVAgent(
                         vulnerability_location=vulnerability_location,
                     )
 
-    def _process_fingerprint_file(self, message: m.Message) -> None:
-        """Process message of type v3.fingerprint.file."""
+    def _process_fingerprint_library(self, message: m.Message) -> None:
+        """Process a file or service library fingerprint."""
         package_name = message.data.get("library_name")
         package_version = message.data.get("library_version")
         package_type = message.data.get("library_type")
@@ -810,6 +908,14 @@ class OSVAgent(
             return
 
         ecosystems = OSV_ECOSYSTEM_MAPPING.get(str(package_type), [])
+        if message.selector in SERVICE_LIBRARY_SELECTORS and len(ecosystems) == 0:
+            # Server software names match unrelated packages when queried without an ecosystem.
+            logger.debug(
+                "Skipping service fingerprint %s: type %r has no OSV ecosystem.",
+                package_name,
+                package_type,
+            )
+            return
         whitelisted_ecosystems = None
         ecosystem = None
         if len(ecosystems) == 1:
@@ -817,15 +923,19 @@ class OSVAgent(
         elif len(ecosystems) > 1:
             whitelisted_ecosystems = ecosystems
 
-        api_result = osv_service_api.query_osv_api(
+        if message.selector in SERVICE_LIBRARY_SELECTORS and ecosystem == "npm":
+            package_name = _npm_package_name(str(package_name))
+
+        api_result = self._query_osv_api(
             package_name=package_name,
             version=package_version,
             ecosystem=ecosystem,
         )
 
-        if api_result is None or api_result == {}:
-            api_result = osv_service_api.query_osv_api(
-                package_name=package_name.lower(),
+        lowercase_name = package_name.lower()
+        if (api_result is None or api_result == {}) and lowercase_name != package_name:
+            api_result = self._query_osv_api(
+                package_name=lowercase_name,
                 version=package_version,
                 ecosystem=ecosystem,
             )
