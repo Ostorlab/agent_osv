@@ -1,5 +1,6 @@
 """OSV agent implementation"""
 
+import collections
 import json
 import logging
 import mimetypes
@@ -105,6 +106,7 @@ FILE_TYPE_BLACKLIST = (
 ASSETS_CODE_PATH = "/code"
 ASSET_DIRECTORY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 REPOSITORY_SELECTOR = "v3.asset.repository"
+OSV_API_CACHE_MAX_SIZE = 1024
 REPOSITORY_ARCHIVE_SELECTOR = "v3.asset.file.repository_archive"
 DOMAIN_NAME_SERVICE_LIBRARY_SELECTOR = "v3.fingerprint.domain_name.service.library"
 IPV4_SERVICE_LIBRARY_SELECTOR = "v3.fingerprint.ip.v4.service.library"
@@ -582,23 +584,27 @@ class OSVAgent(
         self._scope_urls_pattern = _compile_scope_urls_regex(
             self.args.get("scope_urls_regex")
         )
-        self._osv_api_results: dict[
+        self._osv_api_results: collections.OrderedDict[
             tuple[str, str, str | None], dict[str, typing.Any]
-        ] = {}
+        ] = collections.OrderedDict()
 
     def _query_osv_api(
         self, package_name: str, version: str, ecosystem: str | None
     ) -> dict[str, typing.Any] | None:
-        """Query the OSV API, reusing earlier answers for the same package, version and ecosystem."""
+        """Query the OSV API, reusing the latest answers for the same package, version and ecosystem."""
         key = (package_name, version, ecosystem)
         cached = self._osv_api_results.get(key)
         if cached is not None:
+            self._osv_api_results.move_to_end(key)
             return cached
         result = osv_service_api.query_osv_api(
             package_name=package_name, version=version, ecosystem=ecosystem
         )
-        if result is not None:
-            self._osv_api_results[key] = result
+        if result is None:
+            return None
+        self._osv_api_results[key] = result
+        if len(self._osv_api_results) > OSV_API_CACHE_MAX_SIZE:
+            self._osv_api_results.popitem(last=False)
         return result
 
     def _is_link_in_scope(self, message: m.Message) -> bool:

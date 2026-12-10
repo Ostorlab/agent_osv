@@ -2240,3 +2240,28 @@ def testAgentOSV_whenSameLibraryOnSeveralDomains_queriesOsvOnce(
         vuln.data["vulnerability_location"]["domain_name"]["name"]
         for vuln in agent_mock
     } == {"a.example.com", "b.example.com"}
+
+
+def testAgentOSV_whenOsvCacheIsFull_evictsLeastRecentlyUsedAnswer(
+    test_agent: osv_agent.OSVAgent,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The OSV answer cache keeps at most its maximum size, dropping the least recently used answer."""
+    mocker.patch("agent.osv_agent.OSV_API_CACHE_MAX_SIZE", 2)
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+
+    test_agent._query_osv_api("a", "1.0.0", "npm")
+    test_agent._query_osv_api("b", "1.0.0", "npm")
+    test_agent._query_osv_api("a", "1.0.0", "npm")
+    test_agent._query_osv_api("c", "1.0.0", "npm")
+    test_agent._query_osv_api("a", "1.0.0", "npm")
+    test_agent._query_osv_api("b", "1.0.0", "npm")
+
+    assert [call.kwargs["package_name"] for call in query_mock.call_args_list] == [
+        "a",
+        "b",
+        "c",
+        "b",
+    ]
