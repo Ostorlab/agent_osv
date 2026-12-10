@@ -1926,3 +1926,241 @@ def testAgentOSV_whenLinkWithCredentialsOutOfScope_doesNotLogCredentials(
 
     assert "https://out-of-scope.com/package-lock.json" in caplog.text
     assert "s3cr3t" not in caplog.text
+
+
+def testAgentOSV_whenDomainServiceJavascriptLibrary_emitsVulnOnDomainAndPort(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    osv_api_output: dict[str, Any],
+) -> None:
+    """A JavaScript library found on a website is queried in npm and reported on its domain and port."""
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.domain_name.service.library",
+        data={
+            "name": "www.example.com",
+            "port": 443,
+            "schema": "https",
+            "library_name": "lodash",
+            "library_version": "4.7.11",
+            "library_type": "JAVASCRIPT_LIBRARY",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert query_mock.call_args.kwargs["ecosystem"] == "npm"
+    assert len(agent_mock) > 0
+    location = agent_mock[0].data["vulnerability_location"]
+    assert location["domain_name"]["name"] == "www.example.com"
+    assert location["metadata"] == [{"type": "PORT", "value": "443"}]
+
+
+def testAgentOSV_whenWappalyzerJavascriptCategory_queriesNpm(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    osv_api_output: dict[str, Any],
+) -> None:
+    """Wappalyzer's `JavaScript libraries` category maps to the npm ecosystem."""
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.domain_name.service.library",
+        data={
+            "name": "www.example.com",
+            "library_name": "lodash",
+            "library_version": "4.7.11",
+            "library_type": "JavaScript libraries",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert query_mock.call_args.kwargs["ecosystem"] == "npm"
+    assert len(agent_mock) > 0
+
+
+def testAgentOSV_whenIpv4ServiceLibrary_emitsVulnOnIp(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    osv_api_output: dict[str, Any],
+) -> None:
+    """A library found on an IPv4 service is reported on that IP and port."""
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.ip.v4.service.library",
+        data={
+            "host": "1.2.3.4",
+            "version": 4,
+            "port": 8080,
+            "library_name": "lodash",
+            "library_version": "4.7.11",
+            "library_type": "JAVASCRIPT_LIBRARY",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert len(agent_mock) > 0
+    location = agent_mock[0].data["vulnerability_location"]
+    assert location["ipv4"]["host"] == "1.2.3.4"
+    assert location["metadata"] == [{"type": "PORT", "value": "8080"}]
+
+
+def testAgentOSV_whenIpv6ServiceLibrary_emitsVulnOnIp(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    osv_api_output: dict[str, Any],
+) -> None:
+    """A library found on an IPv6 service is reported on that IP."""
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.ip.v6.service.library",
+        data={
+            "host": "2001:db8::1",
+            "version": 6,
+            "library_name": "lodash",
+            "library_version": "4.7.11",
+            "library_type": "JAVASCRIPT_LIBRARY",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert len(agent_mock) > 0
+    assert agent_mock[0].data["vulnerability_location"]["ipv6"]["host"] == "2001:db8::1"
+
+
+def testAgentOSV_whenServiceLibraryHasNoEcosystem_doesNotQueryOsv(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Server software such as nginx is skipped: without an ecosystem it would match unrelated packages."""
+    query_mock = mocker.patch("agent.api_manager.osv_service_api.query_osv_api")
+    msg = message.Message.from_data(
+        "v3.fingerprint.domain_name.service.library",
+        data={
+            "name": "www.example.com",
+            "port": 443,
+            "library_name": "nginx",
+            "library_version": "1.18.0",
+            "library_type": "BACKEND_COMPONENT",
+        },
+    )
+
+    test_agent.process(msg)
+
+    query_mock.assert_not_called()
+    assert len(agent_mock) == 0
+
+
+@pytest.mark.parametrize(
+    "library_type", ["JavaScript libraries", "JavaScript frameworks", "UI frameworks"]
+)
+def testAgentOSV_whenWappalyzerWebLibraryCategory_queriesNpm(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    library_type: str,
+) -> None:
+    """Wappalyzer's web library categories are looked up in the npm ecosystem."""
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.domain_name.service.library",
+        data={
+            "name": "www.example.com",
+            "library_name": "Bootstrap",
+            "library_version": "3.3.7",
+            "library_type": library_type,
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert query_mock.call_args.kwargs["ecosystem"] == "npm"
+
+
+@pytest.mark.parametrize(
+    ("display_name", "npm_name"),
+    [
+        ("jQuery", "jquery"),
+        ("jQuery UI", "jquery-ui"),
+        ("Moment.js", "moment"),
+        ("Vue.js", "vue"),
+        ("RequireJS", "requirejs"),
+        ("core-js", "core-js"),
+        ("AngularJS", "angular"),
+        ("Angular", "@angular/core"),
+        ("Chart.js", "chart.js"),
+        ("Foundation", "foundation-sites"),
+    ],
+)
+def testAgentOSV_whenServiceLibraryDisplayName_queriesNpmPackageName(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    display_name: str,
+    npm_name: str,
+) -> None:
+    """Web library display names are converted to their npm package names before the OSV query."""
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.domain_name.service.library",
+        data={
+            "name": "www.example.com",
+            "library_name": display_name,
+            "library_version": "1.0.0",
+            "library_type": "JavaScript libraries",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert query_mock.call_args_list[0].kwargs["package_name"] == npm_name
+
+
+def testAgentOSV_whenFileLibraryFingerprint_keepsLibraryName(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+) -> None:
+    """File fingerprints already carry package names, so their name is not converted."""
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.file.library",
+        data={
+            "library_name": "Moment.js",
+            "library_version": "2.18.1",
+            "library_type": "JAVASCRIPT_LIBRARY",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert query_mock.call_args_list[0].kwargs["package_name"] == "Moment.js"
