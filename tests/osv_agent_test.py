@@ -2164,3 +2164,79 @@ def testAgentOSV_whenFileLibraryFingerprint_keepsLibraryName(
     test_agent.process(msg)
 
     assert query_mock.call_args_list[0].kwargs["package_name"] == "Moment.js"
+
+
+def testAgentOSV_whenServiceNpmLibraryHasNoVulnerabilities_queriesOsvOnce(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An already lowercase npm package name is not queried a second time."""
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.domain_name.service.library",
+        data={
+            "name": "www.example.com",
+            "library_name": "jQuery",
+            "library_version": "3.7.1",
+            "library_type": "JavaScript libraries",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert query_mock.call_count == 1
+    assert len(agent_mock) == 0
+
+
+def testAgentOSV_whenSameLibraryOnSeveralDomains_queriesOsvOnce(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The OSV answer for a package version is reused across domains, each still gets its finding."""
+    api_result = {
+        "vulns": [
+            {
+                "aliases": ["CVE-2020-11022"],
+                "database_specific": {"severity": "MODERATE"},
+                "details": "jQuery test vulnerability.",
+                "summary": "jQuery test vulnerability",
+                "severity": [],
+                "references": [],
+            }
+        ]
+    }
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value=api_result
+    )
+    cve_data = cve_service_api.CVE(
+        risk="MEDIUM",
+        description="jQuery test vulnerability.",
+        fixed_version=None,
+        cvss_v3_vector=None,
+    )
+    mocker.patch("agent.cve_service_api.get_cve_data_from_api", return_value=cve_data)
+
+    for domain in ["a.example.com", "b.example.com"]:
+        test_agent.process(
+            message.Message.from_data(
+                "v3.fingerprint.domain_name.service.library",
+                data={
+                    "name": domain,
+                    "library_name": "jQuery",
+                    "library_version": "3.4.1",
+                    "library_type": "JavaScript libraries",
+                },
+            )
+        )
+
+    assert query_mock.call_count == 1
+    assert {
+        vuln.data["vulnerability_location"]["domain_name"]["name"]
+        for vuln in agent_mock
+    } == {"a.example.com", "b.example.com"}

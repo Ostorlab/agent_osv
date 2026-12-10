@@ -582,6 +582,24 @@ class OSVAgent(
         self._scope_urls_pattern = _compile_scope_urls_regex(
             self.args.get("scope_urls_regex")
         )
+        self._osv_api_results: dict[
+            tuple[str, str, str | None], dict[str, typing.Any]
+        ] = {}
+
+    def _query_osv_api(
+        self, package_name: str, version: str, ecosystem: str | None
+    ) -> dict[str, typing.Any] | None:
+        """Query the OSV API, reusing earlier answers for the same package, version and ecosystem."""
+        key = (package_name, version, ecosystem)
+        cached = self._osv_api_results.get(key)
+        if cached is not None:
+            return cached
+        result = osv_service_api.query_osv_api(
+            package_name=package_name, version=version, ecosystem=ecosystem
+        )
+        if result is not None:
+            self._osv_api_results[key] = result
+        return result
 
     def _is_link_in_scope(self, message: m.Message) -> bool:
         """Check whether the URL of a link message matches the scope regex, without its `user:password@` part.
@@ -896,15 +914,16 @@ class OSVAgent(
         if message.selector in SERVICE_LIBRARY_SELECTORS and ecosystem == "npm":
             package_name = _npm_package_name(str(package_name))
 
-        api_result = osv_service_api.query_osv_api(
+        api_result = self._query_osv_api(
             package_name=package_name,
             version=package_version,
             ecosystem=ecosystem,
         )
 
-        if api_result is None or api_result == {}:
-            api_result = osv_service_api.query_osv_api(
-                package_name=package_name.lower(),
+        lowercase_name = package_name.lower()
+        if (api_result is None or api_result == {}) and lowercase_name != package_name:
+            api_result = self._query_osv_api(
+                package_name=lowercase_name,
                 version=package_version,
                 ecosystem=ecosystem,
             )
