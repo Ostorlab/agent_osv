@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+import requests
 import requests_mock as rq_mock
 from ostorlab.agent.message import message
 from pytest_mock import plugin
@@ -2265,3 +2266,21 @@ def testAgentOSV_whenOsvCacheIsFull_evictsLeastRecentlyUsedAnswer(
         "c",
         "b",
     ]
+
+
+def testAgentOSV_whenOsvApiRaises_returnsNoneAndRetriesNextTime(
+    test_agent: osv_agent.OSVAgent,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A failed OSV request is not cached and does not raise out of the agent."""
+    query_mock = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        side_effect=[requests.ConnectionError("down"), {}],
+    )
+
+    first = test_agent._query_osv_api("jquery", "3.4.1", "npm")
+    second = test_agent._query_osv_api("jquery", "3.4.1", "npm")
+
+    assert first is None
+    assert second == {}
+    assert query_mock.call_count == 2

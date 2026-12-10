@@ -597,9 +597,15 @@ class OSVAgent(
         if cached is not None:
             self._osv_api_results.move_to_end(key)
             return cached
-        result = osv_service_api.query_osv_api(
-            package_name=package_name, version=version, ecosystem=ecosystem
-        )
+        try:
+            result = osv_service_api.query_osv_api(
+                package_name=package_name, version=version, ecosystem=ecosystem
+            )
+        except requests.RequestException as e:
+            logger.warning(
+                "OSV API query for %s@%s failed: %s", package_name, version, e
+            )
+            return None
         if result is None:
             return None
         self._osv_api_results[key] = result
