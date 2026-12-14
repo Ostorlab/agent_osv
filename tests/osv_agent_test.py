@@ -2241,6 +2241,66 @@ def testAgentOSV_whenSameLibraryOnSeveralDomains_queriesOsvOnce(
         vuln.data["vulnerability_location"]["domain_name"]["name"]
         for vuln in agent_mock
     } == {"a.example.com", "b.example.com"}
+    assert {vuln.data["dna"] for vuln in agent_mock} == {
+        "Use of Outdated Vulnerable Component: jquery@3.4.1: a.example.com",
+        "Use of Outdated Vulnerable Component: jquery@3.4.1: b.example.com",
+    }
+
+
+@pytest.mark.parametrize(
+    ("selector", "asset_data", "expected_location"),
+    [
+        (
+            "v3.fingerprint.domain_name.service.library",
+            {"name": "www.example.com", "port": 443},
+            "www.example.com:443",
+        ),
+        (
+            "v3.fingerprint.ip.v4.service.library",
+            {"host": "1.2.3.4", "version": 4, "port": 8080},
+            "1.2.3.4:8080",
+        ),
+        (
+            "v3.fingerprint.ip.v6.service.library",
+            {"host": "2001:db8::1", "version": 6, "port": 443},
+            "[2001:db8::1]:443",
+        ),
+    ],
+)
+def testAgentOSV_whenServiceLibraryIsVulnerable_dnaAndDetailNameTheAsset(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    osv_api_output: dict[str, Any],
+    selector: str,
+    asset_data: dict[str, Any],
+    expected_location: str,
+) -> None:
+    """A service library finding names its host and port, so the same library on another asset is a separate finding."""
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+    )
+    msg = message.Message.from_data(
+        selector,
+        data={
+            **asset_data,
+            "library_name": "lodash",
+            "library_version": "4.7.11",
+            "library_type": "JAVASCRIPT_LIBRARY",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert len(agent_mock) > 0
+    assert (
+        agent_mock[0].data["dna"]
+        == f"Use of Outdated Vulnerable Component: lodash@4.7.11: {expected_location}"
+    )
+    assert (
+        f"- **Location**: {expected_location}" in agent_mock[0].data["technical_detail"]
+    )
 
 
 def testAgentOSV_whenOsvCacheIsFull_evictsLeastRecentlyUsedAnswer(

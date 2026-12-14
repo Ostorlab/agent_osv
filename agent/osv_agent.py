@@ -438,6 +438,22 @@ def _npm_package_name(display_name: str) -> str:
     return "-".join(name.split())
 
 
+def _service_location(message: m.Message) -> str | None:
+    """Return the `host:port` a service library fingerprint was found on, so each asset gets its own finding."""
+    if message.selector == DOMAIN_NAME_SERVICE_LIBRARY_SELECTOR:
+        host = message.data.get("name")
+    else:
+        host = message.data.get("host")
+    if host is None:
+        return None
+    port = message.data.get("port")
+    if port is None:
+        return str(host)
+    if message.selector == IPV6_SERVICE_LIBRARY_SELECTOR:
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
+
+
 def _service_asset(
     message: m.Message,
 ) -> domain_name.DomainName | ipv4.IPv4 | ipv6.IPv6 | None:
@@ -893,6 +909,8 @@ class OSVAgent(
         package_version = message.data.get("library_version")
         package_type = message.data.get("library_type")
         path = message.data.get("path")
+        if message.selector in SERVICE_LIBRARY_SELECTORS:
+            path = _service_location(message)
 
         if package_version is None:
             return
