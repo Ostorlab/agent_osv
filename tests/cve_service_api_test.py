@@ -1,7 +1,10 @@
 """Unittests for CVE service api."""
 
+import logging
 import re
 
+import pytest
+import requests
 import requests_mock as rq_mock
 from pytest_mock import plugin
 
@@ -54,6 +57,42 @@ def testGetCveData_whenRateLimitException_waitFixedBeforeRetry(
     assert requests_mock.call_count == 10
     assert time_mocked.call_count == 9
     assert time_mocked.call_args_list[0][0][0] == 30.0
+
+
+def testGetCveData_whenReadTimeoutThenResponse_shouldRetryAndReturnCveData(
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+    nvd_output: str,
+) -> None:
+    """A read timeout is not a requests.ConnectionError, it must be retried as well."""
+    requests_mock.get(
+        re.compile("https://services.nvd.nist.gov/.*"),
+        [{"exc": requests.ReadTimeout}, {"text": nvd_output}],
+    )
+    mocker.patch("time.sleep")
+
+    cve_data = cve_service_api.get_cve_data_from_api("CVE-2021-37713")
+
+    assert requests_mock.call_count == 2
+    assert cve_data.risk == "HIGH"
+
+
+def testGetCveData_whenReadTimeoutPersists_shouldLogAndReturnDefaultValue(
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    requests_mock.get(
+        re.compile("https://services.nvd.nist.gov/.*"), exc=requests.ReadTimeout
+    )
+    mocker.patch("time.sleep")
+
+    with caplog.at_level(logging.WARNING):
+        cve_data = cve_service_api.get_cve_data_from_api("CVE-2021-37713")
+
+    assert requests_mock.call_count == 10
+    assert cve_data.risk == "POTENTIALLY"
+    assert "NVD lookup of CVE-2021-37713 failed after 10 attempts" in caplog.text
 
 
 def testGetCveData_whenJsonDataIsMissingItems_ReturnDefault(

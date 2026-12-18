@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import logging
 
 import requests
 import tenacity
@@ -9,6 +10,8 @@ from tenacity import stop, wait
 
 CVE_MITRE_BASE_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId="
 REQUEST_TIMEOUT = 60
+
+logger = logging.getLogger(__name__)
 
 
 @dataclasses.dataclass
@@ -24,14 +27,36 @@ default_cve = CVE(
 )
 
 
+def _log_and_return_default_cve(retry_state: tenacity.RetryCallState) -> CVE:
+    """Fall back to the default CVE so an NVD failure never stops the scan."""
+    cve_id = (
+        retry_state.args[0]
+        if len(retry_state.args) > 0
+        else retry_state.kwargs.get("cve_id")
+    )
+    error = retry_state.outcome.exception() if retry_state.outcome is not None else None
+    logger.warning(
+        "NVD lookup of %s failed after %d attempts, using the default risk rating: %s",
+        cve_id,
+        retry_state.attempt_number,
+        error,
+    )
+    return default_cve
+
+
 @tenacity.retry(
     stop=stop.stop_after_attempt(10),
     # wait for 30 seconds before retrying
     wait=wait.wait_fixed(30),
     retry=tenacity.retry_if_exception_type(
-        (requests.ConnectionError, requests.HTTPError, json.JSONDecodeError)
+        (
+            requests.ConnectionError,
+            requests.Timeout,
+            requests.HTTPError,
+            json.JSONDecodeError,
+        )
     ),
-    retry_error_callback=lambda retry_state: default_cve,
+    retry_error_callback=_log_and_return_default_cve,
 )
 def get_cve_data_from_api(cve_id: str, api_key: str | None = None) -> CVE:
     """Given a CVE ID, retrieve the risk rating from the MITRE CVE API.
