@@ -2,6 +2,8 @@
 
 import json
 import logging
+import pathlib
+import re
 import subprocess
 from collections.abc import Callable
 from typing import Any
@@ -1130,6 +1132,60 @@ def testAgentOSV_whenRepositoryAsset_shouldScanSharedVolumeAndEmitVuln(
         == "package-lock.json"
     )
     assert agent_mock[0].data["dna"].endswith(": package-lock.json")
+
+
+def testAgentOSV_whenNvdReadTimesOut_shouldStillEmitVulnsOfEveryRepositoryFile(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    repository_asset_message: message.Message,
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+    tmp_path: pathlib.Path,
+) -> None:
+    """An NVD read timeout must not lose the vulnerabilities of the file nor skip the files after it."""
+    asset_path = tmp_path / utils.construct_repository_asset_directory_name(
+        "https://github.com/org/repo.git",
+        "a1a10cdbc6551ba359169a3033f193b7f8c1b95d",
+    )
+    for directory in ("backend", "frontend"):
+        (asset_path / directory).mkdir(parents=True)
+        (asset_path / directory / "package-lock.json").write_text(
+            "{}", encoding="utf-8"
+        )
+    osv_output = {
+        "results": [
+            {
+                "source": {"path": "package-lock.json", "type": "lockfile"},
+                "packages": [
+                    {
+                        "package": {"name": "lodash", "version": "4.7.11"},
+                        "vulnerabilities": [
+                            {"id": "GHSA-1", "aliases": ["CVE-2024-1234"]}
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    mocker.patch("agent.osv_agent.ASSETS_CODE_PATH", str(tmp_path))
+    mocker.patch("agent.osv_agent._run_osv", return_value=json.dumps(osv_output))
+    mocker.patch("time.sleep")
+    requests_mock.get(
+        re.compile("https://services.nvd.nist.gov/.*"), exc=requests.ReadTimeout
+    )
+
+    test_agent.process(repository_asset_message)
+
+    assert len(agent_mock) == 2
+    assert {
+        vulnerability.data["vulnerability_location"]["metadata"][0]["value"]
+        for vulnerability in agent_mock
+    } == {"backend/package-lock.json", "frontend/package-lock.json"}
+    assert all(
+        vulnerability.data["risk_rating"] == "POTENTIALLY"
+        for vulnerability in agent_mock
+    )
 
 
 def testAgentOSV_whenRepositoryArchiveAsset_shouldScanSharedVolumeAndEmitVuln(
