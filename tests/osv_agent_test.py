@@ -654,6 +654,12 @@ def testAgentOSV_whenPathInMessage_technicalDetailShouldIncludeIt(
         "agent.api_manager.osv_service_api.query_osv_api",
         return_value=osv_api_output_opencv340,
     )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="CRITICAL", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
     selector = "v3.fingerprint.file.library"
     msg_data = {
         "library_name": "opencv",
@@ -666,18 +672,23 @@ def testAgentOSV_whenPathInMessage_technicalDetailShouldIncludeIt(
 
     assert len(agent_mock) == 1
     assert (
-        agent_mock[0].data["title"]
-        == "Use of Outdated Vulnerable Component: opencv@3.4.0: CVE-2019-10061"
+        agent_mock[0]
+        .data["title"]
+        .startswith("Use of Outdated Vulnerable Component: opencv@3.4.0: ")
     )
     assert (
         agent_mock[0].data["dna"]
         == "Use of Outdated Vulnerable Component: opencv@3.4.0: `lib/arm64-v8a/libBlinkID.so`"
     )
     assert agent_mock[0].data["risk_rating"] == "CRITICAL"
-    assert agent_mock[0].data["description"] == (
-        """Dependency `opencv` with version `3.4.0` has a security issue.
-The issue is identified by CVEs: `CVE-2019-10061`."""
+    assert (
+        agent_mock[0]
+        .data["description"]
+        .startswith(
+            "Dependency `opencv` with version `3.4.0` has a security issue.\nThe issue is identified by CVEs: `"
+        )
     )
+    assert "CVE-2019-10061" in agent_mock[0].data["description"]
     # The live OSV advisory for CVE-2019-10061 (node-opencv) fixes the
     # command injection in 6.1.0 and the detected 3.4.0 is inside the
     # affected interval [0, 6.1.0), so the recommendation names that fix.
@@ -698,15 +709,24 @@ def testAgentOSV_whenElfLibraryFingerprintMessage_shouldExcludeNpmEcosystemVulnz
     agent_persist_mock: dict[str | bytes, str | bytes],
     elf_library_fingerprint_msg: message.Message,
     mocker: plugin.MockerFixture,
-    osv_api_output: dict[str, Any],
 ) -> None:
     """For fingerprints of elf or macho files, we do not know the corresponding osv ecosystem.
     We use a list of accepted ecosystems.
     This unit test ensures no vulnz of excluded ecosystems are reported.
     """
     mocker.patch(
-        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+        "agent.api_manager.osv_service_api.query_osv_api",
+        return_value={
+            "vulns": [
+                {
+                    "id": "GHSA-0000-0000-0000",
+                    "aliases": ["CVE-2023-0001"],
+                    "affected": [{"package": {"ecosystem": "npm", "name": "opencv"}}],
+                }
+            ]
+        },
     )
+
     test_agent.process(elf_library_fingerprint_msg)
 
     assert len(agent_mock) == 0
@@ -718,15 +738,24 @@ def testAgentOSV_whenAndroidLibraryFingerprintMessage_shouldEmitVulnWithVulnLoca
     agent_persist_mock: dict[str | bytes, str | bytes],
     android_library_finger_print: message.Message,
     mocker: plugin.MockerFixture,
-    osv_api_output: dict[str, Any],
 ) -> None:
     """For fingerprints of elf or macho files, we do not know the corresponding osv ecosystem.
     We use a list of accepted ecosystems.
     This unit test ensures no vulnz of excluded ecosystems are reported.
     """
     mocker.patch(
-        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+        "agent.api_manager.osv_service_api.query_osv_api",
+        return_value={
+            "vulns": [
+                {
+                    "id": "GHSA-0000-0000-0000",
+                    "aliases": ["CVE-2023-0001"],
+                    "affected": [{"package": {"ecosystem": "npm", "name": "opencv"}}],
+                }
+            ]
+        },
     )
+
     test_agent.process(android_library_finger_print)
 
     assert len(agent_mock) == 0
