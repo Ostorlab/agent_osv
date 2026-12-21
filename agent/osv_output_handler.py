@@ -155,9 +155,7 @@ def parse_vulnerabilities_osv_binary(
         highest_risk_cvss_v3_vector = ""
 
         for vulnerability in vulnerabilities:
-            filtered_cves = [
-                alias for alias in vulnerability.get("aliases", []) if "CVE" in alias
-            ]
+            filtered_cves = _extract_cves(vulnerability)
             severity = vulnerability.get("database_specific", {}).get("severity")
             risk = _vuln_risk_rating(risk=severity, cves=filtered_cves, api_key=api_key)
             vulnerability_fixed_versions, has_unfixed_interval = _get_fixed_versions(
@@ -280,9 +278,7 @@ def parse_vulnerabilities_osv_api(
         has_unfixed_covering_interval = (
             has_unfixed_covering_interval or has_unfixed_interval
         )
-        filtered_cves = [
-            alias for alias in vulnerability.get("aliases", []) if "CVE" in alias
-        ]
+        filtered_cves = _extract_cves(vulnerability)
 
         if len(filtered_cves) > 0:
             for cve in filtered_cves:
@@ -330,13 +326,38 @@ def parse_vulnerabilities_osv_api(
     ]
 
 
+def _extract_cves(vulnerability: dict[str, Any]) -> list[str]:
+    """Return the CVE identifiers of a record, read from its aliases and its upstream list.
+
+    Distribution records carry their CVE in `upstream` rather than in `aliases`.
+    Identifiers are returned in order of appearance, without duplicates.
+    """
+    cves: list[str] = []
+    for field in ("aliases", "upstream"):
+        for identifier in vulnerability.get(field) or []:
+            if "CVE" in identifier and identifier not in cves:
+                cves.append(identifier)
+    return cves
+
+
+def _is_ecosystem_accepted(ecosystem: str | None, accepted: list[str]) -> bool:
+    """Whether an affected entry's ecosystem is one of the accepted ecosystems.
+
+    The comparison is on the name before the first `:`, so a versioned
+    ecosystem such as `Debian:10` or `Alpine:v3.19` matches `Debian` or `Alpine`.
+    """
+    if ecosystem is None:
+        return False
+    return ecosystem.split(":", 1)[0] in accepted or ecosystem in accepted
+
+
 def _whitelist_vulnz_from_ecosystems(
     vulnerabilities: list[dict[str, Any]],
     whitelisted_ecosystems: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """Keep the records that have an affected entry in one of the whitelisted ecosystems."""
     if whitelisted_ecosystems is None or len(whitelisted_ecosystems) == 0:
         return vulnerabilities
-    whitelisted_ecosystem_set = set(whitelisted_ecosystems)
     whitelisted = []
     for vuln in vulnerabilities:
         affected_data = vuln.get("affected", [])
@@ -347,7 +368,7 @@ def _whitelist_vulnz_from_ecosystems(
         # another ecosystem).
         for affected in affected_data:
             ecosystem = (affected.get("package") or {}).get("ecosystem")
-            if ecosystem in whitelisted_ecosystem_set:
+            if _is_ecosystem_accepted(ecosystem, whitelisted_ecosystems) is True:
                 whitelisted.append(vuln)
                 break
     return whitelisted
@@ -563,7 +584,7 @@ def _get_fixed_versions(
         if (
             ecosystem is not None
             and entry_ecosystem is not None
-            and entry_ecosystem != ecosystem
+            and _is_ecosystem_accepted(entry_ecosystem, [ecosystem]) is False
         ):
             continue
         if unscoped_query and _is_distribution_ecosystem(entry_ecosystem):

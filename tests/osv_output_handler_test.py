@@ -730,3 +730,110 @@ def testIsDistributionEcosystem_whenPackageManagerOrProjectNamespace_returnsFals
     distribution package namespaces and keep contributing to unscoped
     queries."""
     assert osv_output_handler._is_distribution_ecosystem(ecosystem) is False
+
+
+def testParseVulnerabilitiesOsvApi_whenEcosystemsAreVersioned_keepsDistroRecords(
+    mocker: plugin.MockerFixture,
+    osvapi_busybox_unscoped: dict[str, Any],
+) -> None:
+    """Records of `Debian:12` or `Alpine:v3.19` match the `Debian` and `Alpine` whitelist."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=osvapi_busybox_unscoped,
+        package_name="busybox",
+        package_version="1.30.0",
+        whitelisted_ecosystems=["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
+    )
+
+    assert len(parsed) == 1
+    assert "CVE-2006-1058" in parsed[0].cves
+    assert "CVE-2019-5747" in parsed[0].cves
+
+
+def testParseVulnerabilitiesOsvApi_whenEcosystemIsNotWhitelisted_dropsRecords(
+    osvapi_busybox_unscoped: dict[str, Any],
+) -> None:
+    """A versioned ecosystem outside the whitelist is still dropped."""
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=osvapi_busybox_unscoped,
+        package_name="busybox",
+        package_version="1.30.0",
+        whitelisted_ecosystems=["npm"],
+    )
+
+    assert parsed[0].cves == []
+
+
+def testParseVulnerabilitiesOsvApi_whenCveIsInUpstream_extractsIt(
+    mocker: plugin.MockerFixture,
+    osvapi_curl_debian10: dict[str, Any],
+) -> None:
+    """Distro records carry their CVEs in `upstream`, with an empty `aliases`."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=osvapi_curl_debian10,
+        package_name="curl",
+        package_version="7.64.0",
+        ecosystem="Debian",
+    )
+
+    assert "CVE-2023-23916" in parsed[0].cves
+    assert len(parsed[0].cves) == len(set(parsed[0].cves))
+
+
+def testConstructVuln_whenCveComesFromUpstream_emitsVulnerability(
+    mocker: plugin.MockerFixture,
+    osvapi_putty_unscoped: dict[str, Any],
+) -> None:
+    """A record whose CVE is only in `upstream` is no longer skipped."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=osvapi_putty_unscoped,
+        package_name="putty",
+        package_version="0.80.0",
+        whitelisted_ecosystems=["Alpine", "Debian"],
+    )
+
+    vulnerabilities = list(osv_output_handler.construct_vuln(parsed))
+
+    assert len(vulnerabilities) == 1
+    assert "CVE-2024-31497" in vulnerabilities[0].entry.title
+
+
+def testParseVulnerabilitiesOsvBinary_whenCveIsInUpstream_extractsIt(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The binary parser reads `upstream` as well as `aliases`."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="LOW", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "package": {"name": "example", "version": "1.0.0"},
+        "vulnerabilities": [
+            {"id": "DEBIAN-CVE-2026-1", "upstream": ["CVE-2026-1"], "aliases": []}
+        ],
+    }
+
+    vulnerability = osv_output_handler.parse_vulnerabilities_osv_binary(output)[0]
+
+    assert vulnerability.cves == ["CVE-2026-1"]

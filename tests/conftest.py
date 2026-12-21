@@ -491,3 +491,40 @@ def osv_agent_with_scope_factory(
             return osv_agent.OSVAgent(definition, settings)
 
     return _build
+
+
+def _read_json_file(name: str) -> dict[str, Any]:
+    """Read a JSON fixture from the tests files directory."""
+    path = pathlib.Path(__file__).parent / "files" / name
+    json_data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return json_data
+
+
+@pytest.fixture
+def osvapi_busybox_unscoped() -> dict[str, Any]:
+    """Trimmed OSV API answer for busybox queried without an ecosystem."""
+    return _read_json_file("osvapi_busybox_noeco.json")
+
+
+@pytest.fixture
+def osvapi_curl_debian10() -> dict[str, Any]:
+    """OSV API answer for curl queried with the Debian:10 ecosystem."""
+    return _read_json_file("osvapi_curl_Debian10.json")
+
+
+@pytest.fixture
+def osvapi_putty_unscoped() -> dict[str, Any]:
+    """Trimmed OSV API answer for putty queried without an ecosystem."""
+    return _read_json_file("osvapi_putty_noeco.json")
+
+
+@pytest.fixture
+def pe_library_fingerprint_msg() -> message.Message:
+    """Library fingerprint of a Windows PE file."""
+    selector = "v3.fingerprint.file.library"
+    msg_data = {
+        "library_name": "putty",
+        "library_version": "0.80.0",
+        "library_type": "PE_LIBRARY",
+    }
+    return message.Message.from_data(selector, data=msg_data)
