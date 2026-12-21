@@ -837,3 +837,66 @@ def testParseVulnerabilitiesOsvBinary_whenCveIsInUpstream_extractsIt(
     vulnerability = osv_output_handler.parse_vulnerabilities_osv_binary(output)[0]
 
     assert vulnerability.cves == ["CVE-2026-1"]
+
+
+def testParseVulnerabilitiesOsvBinary_whenUpstreamHasDistroPrefixedIds_keepsOnlyCveIds(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Identifiers such as `UBUNTU-CVE-...` name a distro record, not a CVE, and are left out."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="LOW", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "package": {"name": "example", "version": "1.0.0"},
+        "vulnerabilities": [
+            {
+                "id": "UBUNTU-CVE-2026-1",
+                "upstream": ["UBUNTU-CVE-2026-1", "CVE-2026-1"],
+                "aliases": [],
+            }
+        ],
+    }
+
+    vulnerability = osv_output_handler.parse_vulnerabilities_osv_binary(output)[0]
+
+    assert vulnerability.cves == ["CVE-2026-1"]
+
+
+def testParseVulnerabilitiesOsvApi_whenRecordsRepeatACve_listsItOnce(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Several distro records of one upstream CVE produce a single CVE entry."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    affected = [
+        {
+            "package": {"name": "curl", "ecosystem": "Debian:10"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+        }
+    ]
+    output = {
+        "vulns": [
+            {
+                "id": f"{prefix}-CVE-2021-22898",
+                "upstream": ["CVE-2021-22898"],
+                "affected": affected,
+            }
+            for prefix in ("DEBIAN", "UBUNTU", "MAGEIA")
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name="curl",
+        package_version="7.64.0",
+        whitelisted_ecosystems=["Debian"],
+    )
+
+    assert parsed[0].cves == ["CVE-2021-22898"]

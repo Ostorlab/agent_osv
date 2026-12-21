@@ -672,9 +672,9 @@ def testAgentOSV_whenPathInMessage_technicalDetailShouldIncludeIt(
 
     assert len(agent_mock) == 1
     assert (
-        agent_mock[0]
-        .data["title"]
-        .startswith("Use of Outdated Vulnerable Component: opencv@3.4.0: ")
+        agent_mock[0].data["title"]
+        == "Use of Outdated Vulnerable Component: opencv@3.4.0: CVE-2023-4863, CVE-2023-2618, CVE-2023-2617, "
+        "CVE-2019-9423, CVE-2019-5064, CVE-2019-5063, CVE-2019-19624, CVE-2019-16249, CVE-2019-15939, CVE-2019-14493"
     )
     assert (
         agent_mock[0].data["dna"]

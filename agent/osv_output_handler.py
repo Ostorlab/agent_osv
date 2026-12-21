@@ -301,7 +301,7 @@ def parse_vulnerabilities_osv_api(
             )
             highest_risk_vuln_info["summary"] = vulnerability.get("summary", "")
 
-        cves_list.extend(filtered_cves)
+        cves_list.extend(cve for cve in filtered_cves if cve not in cves_list)
         risks_list.append(risk)
         references.extend(vulnerability.get("references", {}))
 
@@ -335,7 +335,7 @@ def _extract_cves(vulnerability: dict[str, Any]) -> list[str]:
     cves: list[str] = []
     for field in ("aliases", "upstream"):
         for identifier in vulnerability.get(field) or []:
-            if "CVE" in identifier and identifier not in cves:
+            if identifier.startswith("CVE-") is True and identifier not in cves:
                 cves.append(identifier)
     return cves
 
