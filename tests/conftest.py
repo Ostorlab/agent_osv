@@ -12,7 +12,7 @@ from ostorlab.agent.message import message
 from ostorlab.runtimes import definitions as runtime_definitions
 from ostorlab.utils import definitions as utils_definitions
 
-from agent import osv_agent
+from agent import cve_service_api, osv_agent
 
 SVG_CONTENT = b"""<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <circle cx="50" cy="50" r="40" stroke="black" stroke-width="3" fill="red" />
@@ -528,3 +528,9 @@ def pe_library_fingerprint_msg() -> message.Message:
         "library_type": "PE_LIBRARY",
     }
     return message.Message.from_data(selector, data=msg_data)
+
+
+@pytest.fixture(autouse=True)
+def clear_cve_cache() -> None:
+    """Start every test with an empty NVD lookup cache."""
+    cve_service_api._cve_cache.clear()

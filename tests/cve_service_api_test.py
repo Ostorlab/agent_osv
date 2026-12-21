@@ -109,3 +109,21 @@ def testGetCveData_whenJsonDataIsMissingItems_ReturnDefault(
     assert requests_mock.call_count == 1
     assert cve.risk == "HIGH"
     assert cve.cvss_v3_vector == "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+
+
+def testGetCveData_whenSameCveAskedTwice_callsTheApiOnce(
+    requests_mock: rq_mock.mocker.Mocker,
+    nvd_output: str,
+) -> None:
+    """Advisories repeating one CVE cost a single NVD call."""
+    requests_mock.get(
+        re.compile("https://services.nvd.nist.gov/.*"),
+        text=nvd_output,
+    )
+
+    first = cve_service_api.get_cve_data_from_api("CVE-2021-42386")
+    second = cve_service_api.get_cve_data_from_api("CVE-2021-42386")
+
+    assert requests_mock.call_count == 1
+    assert first == second
+    assert second.risk == "HIGH"
