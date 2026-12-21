@@ -697,11 +697,16 @@ def testAgentOSV_whenElfLibraryFingerprintMessage_shouldExcludeNpmEcosystemVulnz
     agent_mock: list[message.Message],
     agent_persist_mock: dict[str | bytes, str | bytes],
     elf_library_fingerprint_msg: message.Message,
+    mocker: plugin.MockerFixture,
+    osv_api_output: dict[str, Any],
 ) -> None:
     """For fingerprints of elf or macho files, we do not know the corresponding osv ecosystem.
     We use a list of accepted ecosystems.
     This unit test ensures no vulnz of excluded ecosystems are reported.
     """
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+    )
     test_agent.process(elf_library_fingerprint_msg)
 
     assert len(agent_mock) == 0
@@ -712,11 +717,16 @@ def testAgentOSV_whenAndroidLibraryFingerprintMessage_shouldEmitVulnWithVulnLoca
     agent_mock: list[message.Message],
     agent_persist_mock: dict[str | bytes, str | bytes],
     android_library_finger_print: message.Message,
+    mocker: plugin.MockerFixture,
+    osv_api_output: dict[str, Any],
 ) -> None:
     """For fingerprints of elf or macho files, we do not know the corresponding osv ecosystem.
     We use a list of accepted ecosystems.
     This unit test ensures no vulnz of excluded ecosystems are reported.
     """
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value=osv_api_output
+    )
     test_agent.process(android_library_finger_print)
 
     assert len(agent_mock) == 0
@@ -2400,3 +2410,30 @@ def testAgentOSV_whenOsvApiRaises_returnsNoneAndRetriesNextTime(
     assert first is None
     assert second == {}
     assert query_mock.call_count == 2
+
+
+def testAgentOSV_whenPeLibraryFingerprintMessage_emitsDistroRecordsWithUpstreamCve(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    pe_library_fingerprint_msg: message.Message,
+    osvapi_putty_unscoped: dict[str, Any],
+) -> None:
+    """PE fingerprints use the native-library ecosystem list and report distro CVEs."""
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        return_value=osvapi_putty_unscoped,
+    )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    test_agent.process(pe_library_fingerprint_msg)
+
+    assert query.call_args.kwargs.get("ecosystem") is None
+    assert len(agent_mock) == 1
+    assert "CVE-2024-31497" in agent_mock[0].data["title"]

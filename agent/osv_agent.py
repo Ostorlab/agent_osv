@@ -61,6 +61,7 @@ OSV_ECOSYSTEM_MAPPING = {
     "IOS_FRAMEWORK": ["SwiftURL"],
     "ELF_LIBRARY": ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
     "MACHO_LIBRARY": ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami", "SwiftURL"],
+    "PE_LIBRARY": ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
     # Wappalyzer sends its category name as the library type.
     "JavaScript libraries": ["npm"],
     "JavaScript frameworks": ["npm"],
