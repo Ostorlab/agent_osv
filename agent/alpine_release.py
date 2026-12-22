@@ -42,7 +42,6 @@ VersionKey = tuple[tuple[int, ...], str, tuple[tuple[int, int], ...], int]
 logger = logging.getLogger(__name__)
 
 _RELEASE_INDEXES: dict[str, frozenset[tuple[str, str]]] = {}
-_FAILED_RELEASES: set[str] = set()
 
 
 def parse_version(version: str) -> VersionKey | None:
@@ -83,11 +82,12 @@ def _parse_index(content: bytes) -> frozenset[tuple[str, str]]:
     return frozenset(packages)
 
 
-def _load_release_index(release: str) -> frozenset[tuple[str, str]] | None:
-    """The packages of a release, downloaded once per process. None when the index cannot be fetched or read, which is
-    not retried."""
-    if release in _FAILED_RELEASES:
-        return None
+def _load_release_index(release: str) -> frozenset[tuple[str, str]]:
+    """The packages of a release, downloaded once per process.
+
+    A repository that cannot be fetched or read ends the download: the packages read before it are kept, and the
+    release is not asked again.
+    """
     cached = _RELEASE_INDEXES.get(release)
     if cached is not None:
         return cached
@@ -109,8 +109,7 @@ def _load_release_index(release: str) -> frozenset[tuple[str, str]] | None:
             OSError,
         ) as e:
             logger.warning("Could not read the Alpine index %s: %s", url, e)
-            _FAILED_RELEASES.add(release)
-            return None
+            break
     index = frozenset(packages)
     _RELEASE_INDEXES[release] = index
     return index
@@ -126,6 +125,6 @@ def find_release(origin: str, version: str, releases: list[str]) -> str | None:
     """
     for release in reversed(releases):
         index = _load_release_index(release)
-        if index is not None and (origin, version) in index:
+        if (origin, version) in index:
             return release
     return None

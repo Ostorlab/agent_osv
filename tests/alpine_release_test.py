@@ -166,3 +166,20 @@ def testFindRelease_whenIndexArchiveIsUnreadable_returnsNone(
     release = alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
 
     assert release is None
+
+
+def testFindRelease_whenCommunityDownloadFails_keepsTheMainPackages(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Packages read from `main` still identify their release."""
+    main = requests.Response()
+    main.status_code = 200
+    main._content = _build_index_archive([("curl", "curl", "8.14.1-r2")])
+    mocker.patch(
+        "agent.alpine_release.requests.get",
+        side_effect=[main, requests.ConnectionError("down")],
+    )
+
+    release = alpine_release.find_release("curl", "8.14.1-r2", ["v3.20"])
+
+    assert release == "v3.20"

@@ -580,4 +580,3 @@ def osvapi_alpine_curl() -> dict[str, Any]:
 def clear_alpine_release_indexes() -> None:
     """Start every test without cached Alpine indexes."""
     alpine_release._RELEASE_INDEXES.clear()
-    alpine_release._FAILED_RELEASES.clear()
