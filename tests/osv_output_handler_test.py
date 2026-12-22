@@ -904,3 +904,32 @@ def testParseVulnerabilitiesOsvApi_whenRecordsRepeatACve_listsItOnce(
         "- [CVE-2021-22898](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2021-22898) : "
         "DEBIAN advisory\n"
     )
+
+
+def testParseVulnerabilitiesOsvApi_whenRecordsLackDetails_keepsTheAvailableText(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A record without details neither prints `None` nor hides the text of another record of its CVE."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {"id": "DLA-1", "upstream": ["CVE-2026-1"]},
+            {"id": "DEBIAN-CVE-2026-1", "upstream": ["CVE-2026-1"], "details": "Text"},
+            {"id": "DLA-2", "upstream": ["CVE-2026-2"]},
+            {},
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output, package_name="curl", package_version="7.64.0"
+    )
+
+    assert parsed[0].description == (
+        "- [CVE-2026-1](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-1) : Text\n"
+        "- [CVE-2026-2](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-2) : \n"
+    )
