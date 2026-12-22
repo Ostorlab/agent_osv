@@ -5,14 +5,14 @@ import json
 import logging
 import pathlib
 import re
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import Any, Protocol
 
 import semver
 from ostorlab.agent.kb import kb
 from ostorlab.agent.mixins import agent_report_vulnerability_mixin
 
-from agent import cve_service_api
+from agent import alpine_release, cve_service_api
 
 CVE_MITRE_URL = "https://cve.mitre.org/cgi-bin/cvename.cgi?name="
 RISK_RATING_MAPPING = {
@@ -316,7 +316,10 @@ def parse_vulnerabilities_osv_api(
         # version: no endpoint can be recommended for this package.
         fixed_version = ""
     else:
-        fixed_version = _get_highest_fixed_version(fixed_versions, package_name)
+        if _is_alpine_only(whitelisted_ecosystems) is True:
+            fixed_version = _get_highest_apk_version(fixed_versions, package_name)
+        else:
+            fixed_version = _get_highest_fixed_version(fixed_versions, package_name)
     return [
         VulnData(
             package_name=package_name,
@@ -490,10 +493,39 @@ def _is_distribution_ecosystem(ecosystem: str | None) -> bool:
     return namespace in _DISTRIBUTION_ECOSYSTEMS
 
 
+class VersionKey(Protocol):
+    """A parsed version that orders against another of the same scheme."""
+
+    def __lt__(self, other: Any, /) -> bool:
+        """Whether this version comes before the other."""
+
+    def __gt__(self, other: Any, /) -> bool:
+        """Whether this version comes after the other."""
+
+    def __ge__(self, other: Any, /) -> bool:
+        """Whether this version is the other or comes after it."""
+
+
+VersionParser = Callable[[str], VersionKey | None]
+
+
+def _is_alpine_only(whitelisted_ecosystems: list[str] | None) -> bool:
+    """Whether the kept advisories are Alpine ones alone, whose versions follow the apk ordering."""
+    return whitelisted_ecosystems == ["Alpine"]
+
+
+def _select_version_parser(whitelisted_ecosystems: list[str] | None) -> VersionParser:
+    """The version parser of the queried ecosystem: apk ordering for Alpine alone, semver otherwise."""
+    if _is_alpine_only(whitelisted_ecosystems) is True:
+        return alpine_release.parse_version
+    return _parse_version_key
+
+
 def _covers_version(
     introduced: str | None,
     limit: str | None,
-    version_key: semver.Version | None,
+    version_key: VersionKey | None,
+    parse_version: VersionParser,
     limit_inclusive: bool = False,
 ) -> bool:
     """Whether the interval ``[introduced, limit]`` covers the detected version.
@@ -507,11 +539,11 @@ def _covers_version(
     if version_key is None:
         return True
     if introduced is not None and introduced not in ("", "0"):
-        introduced_key = _parse_version_key(introduced)
+        introduced_key = parse_version(introduced)
         if introduced_key is not None and version_key < introduced_key:
             return False
     if limit is not None:
-        limit_key = _parse_version_key(limit)
+        limit_key = parse_version(limit)
         if limit_key is not None:
             if limit_inclusive:
                 if version_key > limit_key:
@@ -571,8 +603,9 @@ def _get_fixed_versions(
     """
     if affected_data is None:
         return [], False
+    parse_version = _select_version_parser(whitelisted_ecosystems)
     version_key = (
-        _parse_version_key(package_version) if package_version is not None else None
+        parse_version(package_version) if package_version is not None else None
     )
     unscoped_query = ecosystem is None and not whitelisted_ecosystems
     fixed_versions: list[str] = []
@@ -605,17 +638,22 @@ def _get_fixed_versions(
                     continue
                 if "fixed" in event:
                     fixed_version = str(event["fixed"])
-                    if _covers_version(introduced, fixed_version, version_key):
+                    covered = _covers_version(
+                        introduced, fixed_version, version_key, parse_version
+                    )
+                    if covered is True:
                         fixed_versions.append(fixed_version)
                     introduced = None
                     continue
                 if "last_affected" in event:
-                    if _covers_version(
+                    covered = _covers_version(
                         introduced,
                         str(event["last_affected"]),
                         version_key,
+                        parse_version,
                         limit_inclusive=True,
-                    ):
+                    )
+                    if covered is True:
                         # The affected interval ends at this version with no
                         # named safe point: no fixed version can cover the
                         # detected installation.
@@ -654,6 +692,28 @@ def _get_highest_fixed_version(
 
     highest = max(parsed_versions)
     return f"{highest.major}.{highest.minor}.{highest.patch}"
+
+
+def _get_highest_apk_version(
+    fixed_versions: list[str], package_name: str | None
+) -> str:
+    """Return the highest valid apk fixed version, `-rN` revision included."""
+    parsed_versions: list[tuple[alpine_release.VersionKey, str]] = []
+    for fixed_version in fixed_versions:
+        version_key = alpine_release.parse_version(fixed_version)
+        if version_key is None:
+            logger.warning(
+                "Ignoring invalid fixed version `%s` for %s package.",
+                fixed_version,
+                package_name,
+            )
+            continue
+        parsed_versions.append((version_key, fixed_version))
+
+    if len(parsed_versions) == 0:
+        return ""
+
+    return max(parsed_versions)[1]
 
 
 def _get_cvss_v3_vector(severity_data: list[dict[str, str]]) -> str:

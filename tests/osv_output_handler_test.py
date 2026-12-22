@@ -906,6 +906,59 @@ def testParseVulnerabilitiesOsvApi_whenRecordsRepeatACve_listsItOnce(
     )
 
 
+@pytest.mark.parametrize(
+    "installed,fixed_versions,expected",
+    [
+        ("8.14.1-r1", ["8.14.1-r2"], "8.14.1-r2"),
+        ("8.14.1-r1", ["8.14.1-r10", "8.14.1-r9"], "8.14.1-r10"),
+        ("8.14.1-r10", ["8.14.1-r9"], ""),
+        ("2.42_rc1-r0", ["2.42-r1", "2.42_alpha2-r0"], "2.42-r1"),
+    ],
+)
+def testParseVulnerabilitiesOsvApi_whenAlpinePackage_recommendsTheApkRevision(
+    mocker: plugin.MockerFixture,
+    installed: str,
+    fixed_versions: list[str],
+    expected: str,
+) -> None:
+    """Alpine fixed versions keep their revision and follow apk ordering."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {
+                "id": f"ALPINE-CVE-2025-{index}",
+                "upstream": [f"CVE-2025-{index}"],
+                "affected": [
+                    {
+                        "package": {"name": "curl", "ecosystem": "Alpine:v3.20"},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [{"introduced": "0"}, {"fixed": fixed}],
+                            }
+                        ],
+                    }
+                ],
+            }
+            for index, fixed in enumerate(fixed_versions)
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name="curl",
+        package_version=installed,
+        whitelisted_ecosystems=["Alpine"],
+    )
+
+    assert parsed[0].fixed_version == expected
+
+
 def testParseVulnerabilitiesOsvApi_whenRecordsLackDetails_keepsTheAvailableText(
     mocker: plugin.MockerFixture,
 ) -> None:
