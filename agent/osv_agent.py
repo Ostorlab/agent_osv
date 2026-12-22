@@ -24,7 +24,7 @@ from ostorlab.assets import repository_archive as repository_archive_asset
 from ostorlab.runtimes import definitions as runtime_definitions
 from rich import logging as rich_logging
 
-from agent import hotpatch, osv_output_handler, utils
+from agent import alpine_release, hotpatch, osv_output_handler, utils
 from agent.api_manager import osv_service_api
 
 SUPPORTED_OSV_FILE_NAMES = [
@@ -52,6 +52,18 @@ SUPPORTED_OSV_FILE_NAMES = [
 
 _SUPPORTED_FILE_NAMES_LOWER = {name.lower(): name for name in SUPPORTED_OSV_FILE_NAMES}
 
+ALPINE_BRANCH_ECOSYSTEMS = [
+    "Alpine:v3.17",
+    "Alpine:v3.18",
+    "Alpine:v3.19",
+    "Alpine:v3.20",
+    "Alpine:v3.21",
+    "Alpine:v3.22",
+    "Alpine:v3.23",
+    "Alpine:v3.24",
+    "Alpine:v3.25",
+]
+
 NATIVE_LIBRARY_ECOSYSTEMS = ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"]
 
 OSV_ECOSYSTEM_MAPPING = {
@@ -64,6 +76,7 @@ OSV_ECOSYSTEM_MAPPING = {
     "ELF_LIBRARY": NATIVE_LIBRARY_ECOSYSTEMS,
     "MACHO_LIBRARY": [*NATIVE_LIBRARY_ECOSYSTEMS, "SwiftURL"],
     "PE_LIBRARY": NATIVE_LIBRARY_ECOSYSTEMS,
+    "ALPINE_PACKAGE": ["Alpine"],
     # Wappalyzer sends its category name as the library type.
     "JavaScript libraries": ["npm"],
     "JavaScript frameworks": ["npm"],
@@ -632,6 +645,46 @@ class OSVAgent(
             self._osv_api_results.popitem(last=False)
         return result
 
+    def _query_alpine_branches(
+        self, package_name: str, version: str
+    ) -> tuple[dict[str, typing.Any] | None, str | None]:
+        """Query the Alpine release the package belongs to, or every supported release when it matches none.
+
+        OSV only answers Alpine queries scoped to a release (`Alpine:v3.20`), and an apk carries no release: the
+        release is found from the package indexes the releases publish. Advisories are deduplicated by id.
+
+        Returns:
+            The advisories, None when no queried release answered, and the ecosystem of the identified release, None
+            when the package matches no release.
+        """
+        release = alpine_release.find_release(
+            package_name,
+            version,
+            [ecosystem.split(":", 1)[1] for ecosystem in ALPINE_BRANCH_ECOSYSTEMS],
+        )
+        release_ecosystem: str | None = None
+        if release is not None:
+            release_ecosystem = f"Alpine:{release}"
+            branch_ecosystems = [release_ecosystem]
+        else:
+            branch_ecosystems = ALPINE_BRANCH_ECOSYSTEMS
+        vulnerabilities: dict[str, dict[str, typing.Any]] = {}
+        answered = False
+        for branch_ecosystem in branch_ecosystems:
+            result = self._query_osv_api(
+                package_name=package_name,
+                version=version,
+                ecosystem=branch_ecosystem,
+            )
+            if result is None:
+                continue
+            answered = True
+            for vulnerability in result.get("vulns", []):
+                vulnerabilities[str(vulnerability.get("id"))] = vulnerability
+        if answered is False:
+            return None, release_ecosystem
+        return {"vulns": list(vulnerabilities.values())}, release_ecosystem
+
     def _is_link_in_scope(self, message: m.Message) -> bool:
         """Check whether the URL of a link message matches the scope regex, without its `user:password@` part.
 
@@ -920,7 +973,11 @@ class OSVAgent(
         if package_name is None:
             logger.warning("Error: Package name must not be None.")
             return
-        if _is_valid_version(str(package_version)) is False:
+        if package_type == "ALPINE_PACKAGE":
+            is_version = alpine_release.parse_version(str(package_version)) is not None
+        else:
+            is_version = _is_valid_version(str(package_version))
+        if is_version is False:
             logger.warning(
                 "Skipping fingerprint for %s: version %r is not a valid version.",
                 package_name,
@@ -947,19 +1004,27 @@ class OSVAgent(
         if message.selector in SERVICE_LIBRARY_SELECTORS and ecosystem == "npm":
             package_name = _npm_package_name(str(package_name))
 
-        api_result = self._query_osv_api(
-            package_name=package_name,
-            version=package_version,
-            ecosystem=ecosystem,
-        )
-
-        lowercase_name = package_name.lower()
-        if (api_result is None or api_result == {}) and lowercase_name != package_name:
+        if package_type == "ALPINE_PACKAGE":
+            api_result, ecosystem = self._query_alpine_branches(
+                package_name, package_version
+            )
+            whitelisted_ecosystems = ecosystems
+        else:
             api_result = self._query_osv_api(
-                package_name=lowercase_name,
+                package_name=package_name,
                 version=package_version,
                 ecosystem=ecosystem,
             )
+
+            lowercase_name = package_name.lower()
+            if (
+                api_result is None or api_result == {}
+            ) and lowercase_name != package_name:
+                api_result = self._query_osv_api(
+                    package_name=lowercase_name,
+                    version=package_version,
+                    ecosystem=ecosystem,
+                )
 
         if api_result is None or api_result == {}:
             return

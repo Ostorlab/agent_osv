@@ -789,8 +789,7 @@ def testParseVulnerabilitiesOsvApi_whenCveIsInUpstream_extractsIt(
         ecosystem="Debian",
     )
 
-    assert "CVE-2023-23916" in parsed[0].cves
-    assert len(parsed[0].cves) == len(set(parsed[0].cves))
+    assert parsed[0].cves == ["CVE-2023-23916"]
 
 
 def testConstructVuln_whenCveComesFromUpstream_emitsVulnerability(
@@ -837,3 +836,153 @@ def testParseVulnerabilitiesOsvBinary_whenCveIsInUpstream_extractsIt(
     vulnerability = osv_output_handler.parse_vulnerabilities_osv_binary(output)[0]
 
     assert vulnerability.cves == ["CVE-2026-1"]
+
+
+def testParseVulnerabilitiesOsvBinary_whenUpstreamHasDistroPrefixedIds_keepsOnlyCveIds(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Identifiers such as `UBUNTU-CVE-...` name a distro record, not a CVE, and are left out."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="LOW", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "package": {"name": "example", "version": "1.0.0"},
+        "vulnerabilities": [
+            {
+                "id": "UBUNTU-CVE-2026-1",
+                "upstream": ["UBUNTU-CVE-2026-1", "CVE-2026-1"],
+                "aliases": [],
+            }
+        ],
+    }
+
+    vulnerability = osv_output_handler.parse_vulnerabilities_osv_binary(output)[0]
+
+    assert vulnerability.cves == ["CVE-2026-1"]
+
+
+def testParseVulnerabilitiesOsvApi_whenRecordsRepeatACve_listsItOnce(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Several distro records of one upstream CVE produce a single CVE entry."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    affected = [
+        {
+            "package": {"name": "curl", "ecosystem": "Debian:10"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+        }
+    ]
+    output = {
+        "vulns": [
+            {
+                "id": f"{prefix}-CVE-2021-22898",
+                "upstream": ["CVE-2021-22898"],
+                "details": f"{prefix} advisory",
+                "affected": affected,
+            }
+            for prefix in ("DEBIAN", "UBUNTU", "MAGEIA")
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name="curl",
+        package_version="7.64.0",
+        whitelisted_ecosystems=["Debian"],
+    )
+
+    assert parsed[0].cves == ["CVE-2021-22898"]
+    assert parsed[0].description == (
+        "- [CVE-2021-22898](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2021-22898) : "
+        "DEBIAN advisory\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "installed,fixed_versions,expected",
+    [
+        ("8.14.1-r1", ["8.14.1-r2"], "8.14.1-r2"),
+        ("8.14.1-r1", ["8.14.1-r10", "8.14.1-r9"], "8.14.1-r10"),
+        ("8.14.1-r10", ["8.14.1-r9"], ""),
+        ("2.42_rc1-r0", ["2.42-r1", "2.42_alpha2-r0"], "2.42-r1"),
+    ],
+)
+def testParseVulnerabilitiesOsvApi_whenAlpinePackage_recommendsTheApkRevision(
+    mocker: plugin.MockerFixture,
+    installed: str,
+    fixed_versions: list[str],
+    expected: str,
+) -> None:
+    """Alpine fixed versions keep their revision and follow apk ordering."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {
+                "id": f"ALPINE-CVE-2025-{index}",
+                "upstream": [f"CVE-2025-{index}"],
+                "affected": [
+                    {
+                        "package": {"name": "curl", "ecosystem": "Alpine:v3.20"},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [{"introduced": "0"}, {"fixed": fixed}],
+                            }
+                        ],
+                    }
+                ],
+            }
+            for index, fixed in enumerate(fixed_versions)
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name="curl",
+        package_version=installed,
+        whitelisted_ecosystems=["Alpine"],
+    )
+
+    assert parsed[0].fixed_version == expected
+
+
+def testParseVulnerabilitiesOsvApi_whenRecordsLackDetails_keepsTheAvailableText(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A record without details neither prints `None` nor hides the text of another record of its CVE."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {"id": "DLA-1", "upstream": ["CVE-2026-1"]},
+            {"id": "DEBIAN-CVE-2026-1", "upstream": ["CVE-2026-1"], "details": "Text"},
+            {"id": "DLA-2", "upstream": ["CVE-2026-2"]},
+            {},
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output, package_name="curl", package_version="7.64.0"
+    )
+
+    assert parsed[0].description == (
+        "- [CVE-2026-1](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-1) : Text\n"
+        "- [CVE-2026-2](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-2) : \n"
+    )
