@@ -681,14 +681,12 @@ def testAgentOSV_whenPathInMessage_technicalDetailShouldIncludeIt(
         == "Use of Outdated Vulnerable Component: opencv@3.4.0: `lib/arm64-v8a/libBlinkID.so`"
     )
     assert agent_mock[0].data["risk_rating"] == "CRITICAL"
-    assert (
-        agent_mock[0]
-        .data["description"]
-        .startswith(
-            "Dependency `opencv` with version `3.4.0` has a security issue.\nThe issue is identified by CVEs: `"
-        )
+    assert agent_mock[0].data["description"] == (
+        "Dependency `opencv` with version `3.4.0` has a security issue.\nThe issue is identified by CVEs: `"
+        "CVE-2023-4863, CVE-2023-2618, CVE-2023-2617, CVE-2019-9423, CVE-2019-5064, CVE-2019-5063, "
+        "CVE-2019-19624, CVE-2019-16249, CVE-2019-15939, CVE-2019-14493, CVE-2019-14492, CVE-2019-14491, "
+        "CVE-2019-10061, CVE-2018-7714, CVE-2018-7713, CVE-2018-7712, CVE-2017-18009`."
     )
-    assert "CVE-2019-10061" in agent_mock[0].data["description"]
     # The live OSV advisory for CVE-2019-10061 (node-opencv) fixes the
     # command injection in 6.1.0 and the detected 3.4.0 is inside the
     # affected interval [0, 6.1.0), so the recommendation names that fix.
