@@ -127,3 +127,47 @@ def testGetCveData_whenSameCveAskedTwice_callsTheApiOnce(
     assert requests_mock.call_count == 1
     assert first == second
     assert second.risk == "HIGH"
+
+
+def testGetCveData_whenLookupFellBackToDefault_asksAgainNextTime(
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+    nvd_output: str,
+) -> None:
+    """A found CVE is answered from memory while a failed lookup is retried."""
+    requests_mock.get(
+        re.compile(".*cveId=CVE-2021-42386"),
+        text=nvd_output,
+    )
+    requests_mock.get(
+        re.compile(".*cveId=CVE-2021-37713"),
+        exc=requests.ReadTimeout,
+    )
+    mocker.patch("time.sleep")
+
+    cve_service_api.get_cve_data_from_api("CVE-2021-42386")
+    cve_service_api.get_cve_data_from_api("CVE-2021-42386")
+    cve_service_api.get_cve_data_from_api("CVE-2021-37713")
+    cve_service_api.get_cve_data_from_api("CVE-2021-37713")
+
+    assert requests_mock.call_count == 21
+
+
+def testGetCveData_whenCacheIsFull_keepsNoNewEntry(
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+    nvd_output: str,
+) -> None:
+    """Past the size cap, a new CVE is asked from the API on every occurrence."""
+    requests_mock.get(
+        re.compile("https://services.nvd.nist.gov/.*"),
+        text=nvd_output,
+    )
+    mocker.patch.object(cve_service_api, "CVE_CACHE_MAX_SIZE", 1)
+
+    cve_service_api.get_cve_data_from_api("CVE-2021-42386")
+    cve_service_api.get_cve_data_from_api("CVE-2021-42386")
+    cve_service_api.get_cve_data_from_api("CVE-2021-37713")
+    cve_service_api.get_cve_data_from_api("CVE-2021-37713")
+
+    assert requests_mock.call_count == 3

@@ -2449,10 +2449,16 @@ def testAgentOSV_whenPeLibraryFingerprintMessage_emitsDistroRecordsWithUpstreamC
     pe_library_fingerprint_msg: message.Message,
     osvapi_putty_unscoped: dict[str, Any],
 ) -> None:
-    """PE fingerprints use the native-library ecosystem list and report distro CVEs."""
+    """PE fingerprints keep the records of the native-library ecosystems and drop the others."""
+    npm_record = {
+        "id": "GHSA-npm-putty",
+        "aliases": ["CVE-2026-0001"],
+        "database_specific": {"severity": "HIGH"},
+        "affected": [{"package": {"name": "putty", "ecosystem": "npm"}}],
+    }
     query = mocker.patch(
         "agent.api_manager.osv_service_api.query_osv_api",
-        return_value=osvapi_putty_unscoped,
+        return_value={"vulns": [*osvapi_putty_unscoped["vulns"], npm_record]},
     )
     mocker.patch(
         "agent.cve_service_api.get_cve_data_from_api",
@@ -2466,3 +2472,5 @@ def testAgentOSV_whenPeLibraryFingerprintMessage_emitsDistroRecordsWithUpstreamC
     assert query.call_args.kwargs.get("ecosystem") is None
     assert len(agent_mock) == 1
     assert "CVE-2024-31497" in agent_mock[0].data["title"]
+    assert "CVE-2026-0001" not in agent_mock[0].data["title"]
+    assert "CVE-2026-0001" not in agent_mock[0].data["description"]
