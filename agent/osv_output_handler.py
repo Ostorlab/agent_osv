@@ -266,7 +266,10 @@ def parse_vulnerabilities_osv_api(
     whitlisted_vulnerabilities = _whitelist_vulnz_from_ecosystems(
         vulnerabilities, whitelisted_ecosystems
     )
-    for vulnerability in whitlisted_vulnerabilities:
+    detailed_first = sorted(
+        whitlisted_vulnerabilities, key=lambda record: record.get("details", "") == ""
+    )
+    for vulnerability in detailed_first:
         vulnerability_fixed_versions, has_unfixed_interval = _get_fixed_versions(
             vulnerability.get("affected"),
             package_name,
@@ -281,14 +284,14 @@ def parse_vulnerabilities_osv_api(
         filtered_cves = _extract_cves(vulnerability)
 
         new_cves = [cve for cve in filtered_cves if cve not in cves_list]
+        advisory_id = vulnerability.get("id", "")
+        details = vulnerability.get("details", "")
         if len(new_cves) > 0:
             for cve in new_cves:
                 description += f"- [{cve}]({CVE_MITRE_URL}{cve}) : "
-            description += f"{vulnerability.get('details')}\n"
-        elif len(filtered_cves) == 0:
-            description += (
-                f"- {vulnerability.get('id')} : {vulnerability.get('details')}\n"
-            )
+            description += f"{details}\n"
+        elif len(filtered_cves) == 0 and (advisory_id != "" or details != ""):
+            description += f"- {advisory_id} : {details}\n"
 
         severity = vulnerability.get("database_specific", {}).get("severity")
         risk = _vuln_risk_rating(risk=severity, cves=filtered_cves, api_key=api_key)
