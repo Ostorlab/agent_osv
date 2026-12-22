@@ -672,23 +672,21 @@ def testAgentOSV_whenPathInMessage_technicalDetailShouldIncludeIt(
 
     assert len(agent_mock) == 1
     assert (
-        agent_mock[0]
-        .data["title"]
-        .startswith("Use of Outdated Vulnerable Component: opencv@3.4.0: ")
+        agent_mock[0].data["title"]
+        == "Use of Outdated Vulnerable Component: opencv@3.4.0: CVE-2023-4863, CVE-2023-2618, CVE-2023-2617, "
+        "CVE-2019-9423, CVE-2019-5064, CVE-2019-5063, CVE-2019-19624, CVE-2019-16249, CVE-2019-15939, CVE-2019-14493"
     )
     assert (
         agent_mock[0].data["dna"]
         == "Use of Outdated Vulnerable Component: opencv@3.4.0: `lib/arm64-v8a/libBlinkID.so`"
     )
     assert agent_mock[0].data["risk_rating"] == "CRITICAL"
-    assert (
-        agent_mock[0]
-        .data["description"]
-        .startswith(
-            "Dependency `opencv` with version `3.4.0` has a security issue.\nThe issue is identified by CVEs: `"
-        )
+    assert agent_mock[0].data["description"] == (
+        "Dependency `opencv` with version `3.4.0` has a security issue.\nThe issue is identified by CVEs: `"
+        "CVE-2023-4863, CVE-2023-2618, CVE-2023-2617, CVE-2019-9423, CVE-2019-5064, CVE-2019-5063, "
+        "CVE-2019-19624, CVE-2019-16249, CVE-2019-15939, CVE-2019-14493, CVE-2019-14492, CVE-2019-14491, "
+        "CVE-2019-10061, CVE-2018-7714, CVE-2018-7713, CVE-2018-7712, CVE-2017-18009`."
     )
-    assert "CVE-2019-10061" in agent_mock[0].data["description"]
     # The live OSV advisory for CVE-2019-10061 (node-opencv) fixes the
     # command injection in 6.1.0 and the detected 3.4.0 is inside the
     # affected interval [0, 6.1.0), so the recommendation names that fix.
@@ -2454,3 +2452,187 @@ def testAgentOSV_whenOsvApiRaises_returnsNoneAndRetriesNextTime(
     assert first is None
     assert second == {}
     assert query_mock.call_count == 2
+
+
+def testAgentOSV_whenPeLibraryFingerprintMessage_emitsDistroRecordsWithUpstreamCve(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    pe_library_fingerprint_msg: message.Message,
+    osvapi_putty_unscoped: dict[str, Any],
+) -> None:
+    """PE fingerprints keep the records of the native-library ecosystems and drop the others."""
+    npm_record = {
+        "id": "GHSA-npm-putty",
+        "aliases": ["CVE-2026-0001"],
+        "database_specific": {"severity": "HIGH"},
+        "affected": [{"package": {"name": "putty", "ecosystem": "npm"}}],
+    }
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        return_value={"vulns": [*osvapi_putty_unscoped["vulns"], npm_record]},
+    )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    test_agent.process(pe_library_fingerprint_msg)
+
+    assert query.call_args.kwargs.get("ecosystem") is None
+    assert len(agent_mock) == 1
+    assert "CVE-2024-31497" in agent_mock[0].data["title"]
+    assert "CVE-2026-0001" not in agent_mock[0].data["title"]
+    assert "CVE-2026-0001" not in agent_mock[0].data["description"]
+
+
+def testAgentOSV_whenAlpinePackageFingerprintMessage_queriesEveryAlpineBranchWithTheFullVersion(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    alpine_package_fingerprint_msg: message.Message,
+) -> None:
+    """The unscoped `Alpine` ecosystem matches nothing in OSV, so each branch ecosystem is queried at the full version."""
+    mocker.patch("agent.alpine_release.find_release", return_value=None)
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+
+    test_agent.process(alpine_package_fingerprint_msg)
+
+    ecosystems = [call.kwargs.get("ecosystem") for call in query.call_args_list]
+    assert ecosystems == osv_agent.ALPINE_BRANCH_ECOSYSTEMS
+    assert {call.kwargs.get("package_name") for call in query.call_args_list} == {
+        "curl"
+    }
+    assert {call.kwargs.get("version") for call in query.call_args_list} == {
+        "8.14.1-r1"
+    }
+    assert len(agent_mock) == 0
+
+
+def testAgentOSV_whenAlpinePackageFingerprintMessage_emitsTheAdvisoryOnceAcrossBranches(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    alpine_package_fingerprint_msg: message.Message,
+    osvapi_alpine_curl: dict[str, Any],
+) -> None:
+    """An advisory returned by several branches is reported once."""
+    mocker.patch("agent.alpine_release.find_release", return_value=None)
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        side_effect=lambda package_name, version, ecosystem=None: (
+            osvapi_alpine_curl if ecosystem != "Alpine" else {}
+        ),
+    )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    test_agent.process(alpine_package_fingerprint_msg)
+
+    assert len(agent_mock) == 1
+    assert "CVE-2025-10148" in agent_mock[0].data["title"]
+
+
+def testAgentOSV_whenAlpinePackageMatchesAnIndex_queriesOnlyThatRelease(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    alpine_package_fingerprint_msg: message.Message,
+) -> None:
+    """A package found in the index of a release is queried in that release only."""
+    mocker.patch("agent.alpine_release.find_release", return_value="v3.20")
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+
+    test_agent.process(alpine_package_fingerprint_msg)
+
+    assert [call.kwargs.get("ecosystem") for call in query.call_args_list] == [
+        "Alpine:v3.20"
+    ]
+
+
+def testAgentOSV_whenAlpineReleaseIsIdentified_recommendsTheFixOfThatRelease(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    alpine_package_fingerprint_msg: message.Message,
+) -> None:
+    """The recommended version is the one published in the package's release, not in a newer release."""
+    mocker.patch("agent.alpine_release.find_release", return_value="v3.22")
+    advisory = {
+        "id": "ALPINE-CVE-2025-10148",
+        "upstream": ["CVE-2025-10148"],
+        "details": "curl advisory",
+        "affected": [
+            {
+                "package": {"name": "curl", "ecosystem": ecosystem},
+                "ranges": [
+                    {
+                        "type": "ECOSYSTEM",
+                        "events": [{"introduced": "0"}, {"fixed": fixed}],
+                    }
+                ],
+            }
+            for ecosystem, fixed in (
+                ("Alpine:v3.22", "8.14.1-r2"),
+                ("Alpine:v3.23", "8.16.0-r0"),
+            )
+        ],
+    }
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        return_value={"vulns": [advisory]},
+    )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    test_agent.process(alpine_package_fingerprint_msg)
+
+    assert len(agent_mock) == 1
+    assert "8.14.1-r2" in agent_mock[0].data["recommendation"]
+    assert "8.16.0-r0" not in agent_mock[0].data["recommendation"]
+
+
+@pytest.mark.parametrize("version", ["9.7_p1-r4", "2.42_rc1-r0", "20240705-r0"])
+def testAgentOSV_whenAlpineVersionHasAnApkOnlyShape_queriesIt(
+    version: str,
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+) -> None:
+    """Suffixed and date versions are valid for an Alpine package and reach OSV unchanged."""
+    mocker.patch("agent.alpine_release.find_release", return_value="v3.20")
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+    fingerprint = message.Message.from_data(
+        "v3.fingerprint.file.library",
+        data={
+            "library_name": "openssh",
+            "library_version": version,
+            "library_type": "ALPINE_PACKAGE",
+        },
+    )
+
+    test_agent.process(fingerprint)
+
+    assert [call.kwargs.get("version") for call in query.call_args_list] == [version]

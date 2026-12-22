@@ -12,7 +12,7 @@ from ostorlab.agent.message import message
 from ostorlab.runtimes import definitions as runtime_definitions
 from ostorlab.utils import definitions as utils_definitions
 
-from agent import osv_agent
+from agent import alpine_release, cve_service_api, osv_agent
 
 SVG_CONTENT = b"""<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <circle cx="50" cy="50" r="40" stroke="black" stroke-width="3" fill="red" />
@@ -528,3 +528,55 @@ def pe_library_fingerprint_msg() -> message.Message:
         "library_type": "PE_LIBRARY",
     }
     return message.Message.from_data(selector, data=msg_data)
+
+
+@pytest.fixture(autouse=True)
+def clear_cve_cache() -> None:
+    """Start every test with an empty NVD lookup cache."""
+    cve_service_api._cve_cache.clear()
+
+
+@pytest.fixture
+def alpine_package_fingerprint_msg() -> message.Message:
+    """Library fingerprint of an Alpine package."""
+    selector = "v3.fingerprint.file.library"
+    msg_data = {
+        "library_name": "curl",
+        "library_version": "8.14.1-r1",
+        "library_type": "ALPINE_PACKAGE",
+    }
+    return message.Message.from_data(selector, data=msg_data)
+
+
+@pytest.fixture
+def osvapi_alpine_curl() -> dict[str, Any]:
+    """OSV answer for curl 8.14.1-r1 on Alpine:v3.20: an advisory fixed in 8.14.1-r2."""
+    return {
+        "vulns": [
+            {
+                "id": "ALPINE-CVE-2025-10148",
+                "details": "curl's WebSocket code did not update the mask pattern for each frame.",
+                "aliases": ["CVE-2025-10148"],
+                "affected": [
+                    {
+                        "package": {"name": "curl", "ecosystem": "Alpine:v3.20"},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [
+                                    {"introduced": "8.11.0"},
+                                    {"fixed": "8.14.1-r2"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+
+@pytest.fixture(autouse=True)
+def clear_alpine_release_indexes() -> None:
+    """Start every test without cached Alpine indexes."""
+    alpine_release._RELEASE_INDEXES.clear()

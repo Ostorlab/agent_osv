@@ -10,6 +10,7 @@ from tenacity import stop, wait
 
 CVE_MITRE_BASE_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId="
 REQUEST_TIMEOUT = 60
+CVE_CACHE_MAX_SIZE = 50_000
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,30 @@ class CVE:
 default_cve = CVE(
     risk="POTENTIALLY", description="", fixed_version="", cvss_v3_vector=""
 )
+
+_cve_cache: dict[str, CVE] = {}
+
+
+def get_cve_data_from_api(cve_id: str, api_key: str | None = None) -> CVE:
+    """Return the details of a CVE, asking the NVD API once per CVE for the life of the agent.
+
+    Distribution advisories repeat the same upstream CVE many times, so a found CVE is kept and answered from memory.
+    A lookup that fell back to the default CVE is not kept and is asked again next time.
+
+    Args:
+        cve_id: the cve id to obtain its details
+        api_key: the NVD API key
+
+    Returns:
+        CVE object.
+    """
+    cached = _cve_cache.get(cve_id)
+    if cached is not None:
+        return cached
+    cve = _fetch_cve_data(cve_id, api_key)
+    if cve is not default_cve and len(_cve_cache) < CVE_CACHE_MAX_SIZE:
+        _cve_cache[cve_id] = cve
+    return cve
 
 
 def _log_and_return_default_cve(retry_state: tenacity.RetryCallState) -> CVE:
@@ -58,7 +83,7 @@ def _log_and_return_default_cve(retry_state: tenacity.RetryCallState) -> CVE:
     ),
     retry_error_callback=_log_and_return_default_cve,
 )
-def get_cve_data_from_api(cve_id: str, api_key: str | None = None) -> CVE:
+def _fetch_cve_data(cve_id: str, api_key: str | None = None) -> CVE:
     """Given a CVE ID, retrieve the risk rating from the MITRE CVE API.
     Args:
         cve_id: the cve id to obtain its details
