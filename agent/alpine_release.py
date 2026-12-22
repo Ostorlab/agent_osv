@@ -7,7 +7,9 @@ several releases ship the same revision, the newest one is returned.
 
 import io
 import logging
+import re
 import tarfile
+import zlib
 
 import requests
 
@@ -17,10 +19,47 @@ INDEX_REPOSITORIES = ("main", "community")
 INDEX_FILE_NAME = "APKINDEX"
 INDEX_TIMEOUT_SECONDS = 15
 
+VERSION_PATTERN = re.compile(
+    r"(?P<numbers>\d+(?:\.\d+)*)(?P<letter>[a-z]?)"
+    r"(?P<suffixes>(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)\d*)*)"
+    r"(?:-r(?P<revision>\d+))?"
+)
+SUFFIX_PATTERN = re.compile(r"_([a-z]+)(\d*)")
+SUFFIX_RANKS = {
+    "alpha": -4,
+    "beta": -3,
+    "pre": -2,
+    "rc": -1,
+    "cvs": 1,
+    "svn": 2,
+    "git": 3,
+    "hg": 4,
+    "p": 5,
+}
+
+VersionKey = tuple[tuple[int, ...], str, tuple[tuple[int, int], ...], int]
+
 logger = logging.getLogger(__name__)
 
 _RELEASE_INDEXES: dict[str, frozenset[tuple[str, str]]] = {}
 _FAILED_RELEASES: set[str] = set()
+
+
+def parse_version(version: str) -> VersionKey | None:
+    """The sort key of an apk `pkgver-rN` version, None when the string is not one."""
+    match = VERSION_PATTERN.fullmatch(version)
+    if match is None:
+        return None
+    suffixes = [
+        (SUFFIX_RANKS[name], int(number or "0"))
+        for name, number in SUFFIX_PATTERN.findall(match["suffixes"])
+    ]
+    return (
+        tuple(int(number) for number in match["numbers"].split(".")),
+        match["letter"],
+        (*suffixes, (0, 0)),
+        int(match["revision"] or "0"),
+    )
 
 
 def _parse_index(content: bytes) -> frozenset[tuple[str, str]]:
@@ -45,7 +84,8 @@ def _parse_index(content: bytes) -> frozenset[tuple[str, str]]:
 
 
 def _load_release_index(release: str) -> frozenset[tuple[str, str]] | None:
-    """The packages of a release, downloaded once per process. None when the index cannot be fetched, which is not retried."""
+    """The packages of a release, downloaded once per process. None when the index cannot be fetched or read, which is
+    not retried."""
     if release in _FAILED_RELEASES:
         return None
     cached = _RELEASE_INDEXES.get(release)
@@ -60,7 +100,14 @@ def _load_release_index(release: str) -> frozenset[tuple[str, str]] | None:
             response = requests.get(url, timeout=INDEX_TIMEOUT_SECONDS)
             response.raise_for_status()
             packages.update(_parse_index(response.content))
-        except (requests.RequestException, tarfile.TarError, OSError) as e:
+        except (
+            requests.RequestException,
+            tarfile.TarError,
+            zlib.error,
+            EOFError,
+            KeyError,
+            OSError,
+        ) as e:
             logger.warning("Could not read the Alpine index %s: %s", url, e)
             _FAILED_RELEASES.add(release)
             return None

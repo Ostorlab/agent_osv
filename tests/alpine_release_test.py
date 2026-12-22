@@ -4,6 +4,7 @@ import functools
 import io
 import tarfile
 
+import pytest
 import requests
 from pytest_mock import plugin
 
@@ -12,7 +13,9 @@ from agent import alpine_release
 RELEASES = ["v3.19", "v3.20", "v3.21"]
 
 
-def _build_index_archive(entries: list[tuple[str, str, str]]) -> bytes:
+def _build_index_archive(
+    entries: list[tuple[str, str, str]], member_name: str = "APKINDEX"
+) -> bytes:
     """An `APKINDEX.tar.gz` listing `(package, origin, version)` entries."""
     text = "".join(
         f"C:Q1abc=\nP:{name}\nV:{version}\no:{origin}\n\n"
@@ -21,7 +24,7 @@ def _build_index_archive(entries: list[tuple[str, str, str]]) -> bytes:
     data = text.encode()
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        info = tarfile.TarInfo("APKINDEX")
+        info = tarfile.TarInfo(member_name)
         info.size = len(data)
         archive.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
@@ -141,3 +144,25 @@ def testFindRelease_whenIndexDownloadFailedBefore_doesNotRetryIt(
 
     assert get.call_count == calls
     assert calls == len(RELEASES)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        _build_index_archive([], member_name="DESCRIPTION"),
+        _build_index_archive([("curl", "curl", "8.14.1-r2")] * 2000)[:100],
+    ],
+    ids=["missing_index_member", "truncated_download"],
+)
+def testFindRelease_whenIndexArchiveIsUnreadable_returnsNone(
+    mocker: plugin.MockerFixture, content: bytes
+) -> None:
+    """A download without a readable index identifies no release."""
+    response = requests.Response()
+    response.status_code = 200
+    response._content = content
+    mocker.patch("agent.alpine_release.requests.get", return_value=response)
+
+    release = alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+
+    assert release is None
