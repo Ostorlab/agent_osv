@@ -797,9 +797,16 @@ def testParseVulnerabilitiesOsvApi_whenEcosystemsAreVersioned_keepsDistroRecords
 
 
 def testParseVulnerabilitiesOsvApi_whenEcosystemIsNotWhitelisted_dropsRecords(
+    mocker: plugin.MockerFixture,
     osvapi_busybox_unscoped: dict[str, Any],
 ) -> None:
     """A versioned ecosystem outside the whitelist is still dropped."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
     parsed = osv_output_handler.parse_vulnerabilities_osv_api(
         output=osvapi_busybox_unscoped,
         package_name="busybox",
@@ -808,6 +815,7 @@ def testParseVulnerabilitiesOsvApi_whenEcosystemIsNotWhitelisted_dropsRecords(
     )
 
     assert parsed[0].cves == []
+    assert list(osv_output_handler.construct_vuln(parsed)) == []
 
 
 def testParseVulnerabilitiesOsvApi_whenCveIsInUpstream_extractsIt(
