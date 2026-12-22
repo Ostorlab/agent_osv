@@ -77,6 +77,7 @@ OSV_ECOSYSTEM_MAPPING = {
     "MACHO_LIBRARY": [*NATIVE_LIBRARY_ECOSYSTEMS, "SwiftURL"],
     "PE_LIBRARY": NATIVE_LIBRARY_ECOSYSTEMS,
     "ALPINE_PACKAGE": ["Alpine"],
+    "PYTHON_LIBRARY": ["PyPI"],
     # Wappalyzer sends its category name as the library type.
     "JavaScript libraries": ["npm"],
     "JavaScript frameworks": ["npm"],
@@ -452,6 +453,11 @@ def _npm_package_name(display_name: str) -> str:
         return override
     name = name.removesuffix(".js")
     return "-".join(name.split())
+
+
+def _normalize_pypi_name(distribution_name: str) -> str:
+    """Return the normalised PyPI name of a distribution (PEP 503), e.g. `Flask_Cors` -> `flask-cors`."""
+    return re.sub(r"[-_.]+", "-", distribution_name.strip()).lower()
 
 
 def _service_location(message: m.Message) -> str | None:
@@ -1003,6 +1009,8 @@ class OSVAgent(
 
         if message.selector in SERVICE_LIBRARY_SELECTORS and ecosystem == "npm":
             package_name = _npm_package_name(str(package_name))
+        if ecosystem == "PyPI":
+            package_name = _normalize_pypi_name(str(package_name))
 
         if package_type == "ALPINE_PACKAGE":
             api_result, ecosystem = self._query_alpine_branches(

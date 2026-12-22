@@ -2621,3 +2621,30 @@ def testAgentOSV_whenAlpineVersionHasAnApkOnlyShape_queriesIt(
     test_agent.process(fingerprint)
 
     assert [call.kwargs.get("version") for call in query.call_args_list] == [version]
+
+
+def testAgentOSV_whenPythonLibraryFingerprintMessage_queriesPyPIWithTheNormalisedName(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+) -> None:
+    """A Python distribution is looked up once in the PyPI ecosystem under its PEP 503 name."""
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+    msg = message.Message.from_data(
+        "v3.fingerprint.file.library",
+        data={
+            "library_name": "Flask_Cors",
+            "library_version": "3.0.0",
+            "library_type": "PYTHON_LIBRARY",
+        },
+    )
+
+    test_agent.process(msg)
+
+    assert [call.kwargs for call in query.call_args_list] == [
+        {"package_name": "flask-cors", "version": "3.0.0", "ecosystem": "PyPI"}
+    ]
+    assert len(agent_mock) == 0
