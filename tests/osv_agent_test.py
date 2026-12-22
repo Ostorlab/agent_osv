@@ -681,14 +681,12 @@ def testAgentOSV_whenPathInMessage_technicalDetailShouldIncludeIt(
         == "Use of Outdated Vulnerable Component: opencv@3.4.0: `lib/arm64-v8a/libBlinkID.so`"
     )
     assert agent_mock[0].data["risk_rating"] == "CRITICAL"
-    assert (
-        agent_mock[0]
-        .data["description"]
-        .startswith(
-            "Dependency `opencv` with version `3.4.0` has a security issue.\nThe issue is identified by CVEs: `"
-        )
+    assert agent_mock[0].data["description"] == (
+        "Dependency `opencv` with version `3.4.0` has a security issue.\nThe issue is identified by CVEs: `"
+        "CVE-2023-4863, CVE-2023-2618, CVE-2023-2617, CVE-2019-9423, CVE-2019-5064, CVE-2019-5063, "
+        "CVE-2019-19624, CVE-2019-16249, CVE-2019-15939, CVE-2019-14493, CVE-2019-14492, CVE-2019-14491, "
+        "CVE-2019-10061, CVE-2018-7714, CVE-2018-7713, CVE-2018-7712, CVE-2017-18009`."
     )
-    assert "CVE-2019-10061" in agent_mock[0].data["description"]
     # The live OSV advisory for CVE-2019-10061 (node-opencv) fixes the
     # command injection in 6.1.0 and the detected 3.4.0 is inside the
     # affected interval [0, 6.1.0), so the recommendation names that fix.
@@ -2449,10 +2447,16 @@ def testAgentOSV_whenPeLibraryFingerprintMessage_emitsDistroRecordsWithUpstreamC
     pe_library_fingerprint_msg: message.Message,
     osvapi_putty_unscoped: dict[str, Any],
 ) -> None:
-    """PE fingerprints use the native-library ecosystem list and report distro CVEs."""
+    """PE fingerprints keep the records of the native-library ecosystems and drop the others."""
+    npm_record = {
+        "id": "GHSA-npm-putty",
+        "aliases": ["CVE-2026-0001"],
+        "database_specific": {"severity": "HIGH"},
+        "affected": [{"package": {"name": "putty", "ecosystem": "npm"}}],
+    }
     query = mocker.patch(
         "agent.api_manager.osv_service_api.query_osv_api",
-        return_value=osvapi_putty_unscoped,
+        return_value={"vulns": [*osvapi_putty_unscoped["vulns"], npm_record]},
     )
     mocker.patch(
         "agent.cve_service_api.get_cve_data_from_api",
@@ -2466,6 +2470,8 @@ def testAgentOSV_whenPeLibraryFingerprintMessage_emitsDistroRecordsWithUpstreamC
     assert query.call_args.kwargs.get("ecosystem") is None
     assert len(agent_mock) == 1
     assert "CVE-2024-31497" in agent_mock[0].data["title"]
+    assert "CVE-2026-0001" not in agent_mock[0].data["title"]
+    assert "CVE-2026-0001" not in agent_mock[0].data["description"]
 
 
 def testAgentOSV_whenAlpinePackageFingerprintMessage_queriesEveryAlpineBranchWithTheFullVersion(
@@ -2484,8 +2490,7 @@ def testAgentOSV_whenAlpinePackageFingerprintMessage_queriesEveryAlpineBranchWit
     test_agent.process(alpine_package_fingerprint_msg)
 
     ecosystems = [call.kwargs.get("ecosystem") for call in query.call_args_list]
-    assert "Alpine" not in ecosystems
-    assert "Alpine:v3.20" in ecosystems
+    assert ecosystems == osv_agent.ALPINE_BRANCH_ECOSYSTEMS
     assert {call.kwargs.get("package_name") for call in query.call_args_list} == {
         "curl"
     }

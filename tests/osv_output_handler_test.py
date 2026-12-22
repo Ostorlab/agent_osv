@@ -789,8 +789,7 @@ def testParseVulnerabilitiesOsvApi_whenCveIsInUpstream_extractsIt(
         ecosystem="Debian",
     )
 
-    assert "CVE-2023-23916" in parsed[0].cves
-    assert len(parsed[0].cves) == len(set(parsed[0].cves))
+    assert parsed[0].cves == ["CVE-2023-23916"]
 
 
 def testConstructVuln_whenCveComesFromUpstream_emitsVulnerability(
@@ -886,6 +885,7 @@ def testParseVulnerabilitiesOsvApi_whenRecordsRepeatACve_listsItOnce(
             {
                 "id": f"{prefix}-CVE-2021-22898",
                 "upstream": ["CVE-2021-22898"],
+                "details": f"{prefix} advisory",
                 "affected": affected,
             }
             for prefix in ("DEBIAN", "UBUNTU", "MAGEIA")
@@ -900,3 +900,7 @@ def testParseVulnerabilitiesOsvApi_whenRecordsRepeatACve_listsItOnce(
     )
 
     assert parsed[0].cves == ["CVE-2021-22898"]
+    assert parsed[0].description == (
+        "- [CVE-2021-22898](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2021-22898) : "
+        "DEBIAN advisory\n"
+    )

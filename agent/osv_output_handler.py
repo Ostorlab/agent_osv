@@ -280,12 +280,15 @@ def parse_vulnerabilities_osv_api(
         )
         filtered_cves = _extract_cves(vulnerability)
 
-        if len(filtered_cves) > 0:
-            for cve in filtered_cves:
+        new_cves = [cve for cve in filtered_cves if cve not in cves_list]
+        if len(new_cves) > 0:
+            for cve in new_cves:
                 description += f"- [{cve}]({CVE_MITRE_URL}{cve}) : "
-        else:
-            description += f"- {vulnerability.get('id')} : "
-        description += f"{vulnerability.get('details')}\n"
+            description += f"{vulnerability.get('details')}\n"
+        elif len(filtered_cves) == 0:
+            description += (
+                f"- {vulnerability.get('id')} : {vulnerability.get('details')}\n"
+            )
 
         severity = vulnerability.get("database_specific", {}).get("severity")
         risk = _vuln_risk_rating(risk=severity, cves=filtered_cves, api_key=api_key)
@@ -301,7 +304,7 @@ def parse_vulnerabilities_osv_api(
             )
             highest_risk_vuln_info["summary"] = vulnerability.get("summary", "")
 
-        cves_list.extend(cve for cve in filtered_cves if cve not in cves_list)
+        cves_list.extend(new_cves)
         risks_list.append(risk)
         references.extend(vulnerability.get("references", {}))
 
