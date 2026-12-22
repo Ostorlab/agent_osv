@@ -2594,3 +2594,30 @@ def testAgentOSV_whenAlpineReleaseIsIdentified_recommendsTheFixOfThatRelease(
     assert len(agent_mock) == 1
     assert "8.14.1-r2" in agent_mock[0].data["recommendation"]
     assert "8.16.0-r0" not in agent_mock[0].data["recommendation"]
+
+
+@pytest.mark.parametrize("version", ["9.7_p1-r4", "2.42_rc1-r0", "20240705-r0"])
+def testAgentOSV_whenAlpineVersionHasAnApkOnlyShape_queriesIt(
+    version: str,
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+) -> None:
+    """Suffixed and date versions are valid for an Alpine package and reach OSV unchanged."""
+    mocker.patch("agent.alpine_release.find_release", return_value="v3.20")
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api", return_value={}
+    )
+    fingerprint = message.Message.from_data(
+        "v3.fingerprint.file.library",
+        data={
+            "library_name": "openssh",
+            "library_version": version,
+            "library_type": "ALPINE_PACKAGE",
+        },
+    )
+
+    test_agent.process(fingerprint)
+
+    assert [call.kwargs.get("version") for call in query.call_args_list] == [version]

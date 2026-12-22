@@ -973,7 +973,11 @@ class OSVAgent(
         if package_name is None:
             logger.warning("Error: Package name must not be None.")
             return
-        if _is_valid_version(str(package_version)) is False:
+        if package_type == "ALPINE_PACKAGE":
+            is_version = alpine_release.parse_version(str(package_version)) is not None
+        else:
+            is_version = _is_valid_version(str(package_version))
+        if is_version is False:
             logger.warning(
                 "Skipping fingerprint for %s: version %r is not a valid version.",
                 package_name,

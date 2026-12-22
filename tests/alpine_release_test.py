@@ -183,3 +183,43 @@ def testFindRelease_whenCommunityDownloadFails_keepsTheMainPackages(
     release = alpine_release.find_release("curl", "8.14.1-r2", ["v3.20"])
 
     assert release == "v3.20"
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("8.14.1-r9", "8.14.1-r10"),
+        ("8.14.1", "8.14.1-r1"),
+        ("8.9.0-r0", "8.14.0-r0"),
+        ("1.1.1-r0", "1.1.1a-r0"),
+        ("2.42_rc1-r0", "2.42-r0"),
+        ("2.42_alpha1-r0", "2.42_beta1-r0"),
+        ("9.7-r3", "9.7_p1-r0"),
+        ("9.7_git20240101-r0", "9.7_p1-r0"),
+        ("9.7_p1-r3", "9.7_p1-r4"),
+        ("20240226-r0", "20240705-r0"),
+    ],
+)
+def testParseVersion_whenVersionsAreValid_ordersThemLikeApk(
+    older: str, newer: str
+) -> None:
+    """Numbers, letters, suffixes and revisions are compared in the order apk uses."""
+    older_key = alpine_release.parse_version(older)
+    newer_key = alpine_release.parse_version(newer)
+
+    assert older_key is not None
+    assert newer_key is not None
+    assert older_key < newer_key
+
+
+def testParseVersion_whenRevisionIsMissing_readsItAsRevisionZero() -> None:
+    """A version without a revision equals its `-r0` form."""
+    assert alpine_release.parse_version("8.14.1") == alpine_release.parse_version(
+        "8.14.1-r0"
+    )
+
+
+@pytest.mark.parametrize("version", ["", "latest", "8.14.1-4", "8.14_final1", "."])
+def testParseVersion_whenVersionIsNotAnApkOne_returnsNone(version: str) -> None:
+    """A string that is not an apk version has no sort key."""
+    assert alpine_release.parse_version(version) is None

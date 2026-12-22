@@ -316,7 +316,7 @@ def parse_vulnerabilities_osv_api(
         # version: no endpoint can be recommended for this package.
         fixed_version = ""
     else:
-        if whitelisted_ecosystems == ["Alpine"]:
+        if _is_alpine_only(whitelisted_ecosystems) is True:
             fixed_version = _get_highest_apk_version(fixed_versions, package_name)
         else:
             fixed_version = _get_highest_fixed_version(fixed_versions, package_name)
@@ -509,9 +509,14 @@ class VersionKey(Protocol):
 VersionParser = Callable[[str], VersionKey | None]
 
 
+def _is_alpine_only(whitelisted_ecosystems: list[str] | None) -> bool:
+    """Whether the kept advisories are Alpine ones alone, whose versions follow the apk ordering."""
+    return whitelisted_ecosystems == ["Alpine"]
+
+
 def _select_version_parser(whitelisted_ecosystems: list[str] | None) -> VersionParser:
     """The version parser of the queried ecosystem: apk ordering for Alpine alone, semver otherwise."""
-    if whitelisted_ecosystems == ["Alpine"]:
+    if _is_alpine_only(whitelisted_ecosystems) is True:
         return alpine_release.parse_version
     return _parse_version_key
 
