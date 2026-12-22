@@ -2547,3 +2547,50 @@ def testAgentOSV_whenAlpinePackageMatchesAnIndex_queriesOnlyThatRelease(
     assert [call.kwargs.get("ecosystem") for call in query.call_args_list] == [
         "Alpine:v3.20"
     ]
+
+
+def testAgentOSV_whenAlpineReleaseIsIdentified_recommendsTheFixOfThatRelease(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    alpine_package_fingerprint_msg: message.Message,
+) -> None:
+    """The recommended version is the one published in the package's release, not in a newer release."""
+    mocker.patch("agent.alpine_release.find_release", return_value="v3.22")
+    advisory = {
+        "id": "ALPINE-CVE-2025-10148",
+        "upstream": ["CVE-2025-10148"],
+        "details": "curl advisory",
+        "affected": [
+            {
+                "package": {"name": "curl", "ecosystem": ecosystem},
+                "ranges": [
+                    {
+                        "type": "ECOSYSTEM",
+                        "events": [{"introduced": "0"}, {"fixed": fixed}],
+                    }
+                ],
+            }
+            for ecosystem, fixed in (
+                ("Alpine:v3.22", "8.14.1-r2"),
+                ("Alpine:v3.23", "8.16.0-r0"),
+            )
+        ],
+    }
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        return_value={"vulns": [advisory]},
+    )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    test_agent.process(alpine_package_fingerprint_msg)
+
+    assert len(agent_mock) == 1
+    assert "8.14.1-r2" in agent_mock[0].data["recommendation"]
+    assert "8.16.0-r0" not in agent_mock[0].data["recommendation"]
