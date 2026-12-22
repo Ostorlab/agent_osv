@@ -52,6 +52,8 @@ SUPPORTED_OSV_FILE_NAMES = [
 
 _SUPPORTED_FILE_NAMES_LOWER = {name.lower(): name for name in SUPPORTED_OSV_FILE_NAMES}
 
+NATIVE_LIBRARY_ECOSYSTEMS = ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"]
+
 OSV_ECOSYSTEM_MAPPING = {
     "JAVASCRIPT_LIBRARY": ["npm"],
     "JAVA_LIBRARY": ["Maven"],
@@ -59,9 +61,9 @@ OSV_ECOSYSTEM_MAPPING = {
     "CORDOVA_FRAMEWORK": ["npm"],
     "DOTNET_FRAMEWORK": ["NuGet"],
     "IOS_FRAMEWORK": ["SwiftURL"],
-    "ELF_LIBRARY": ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
-    "MACHO_LIBRARY": ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami", "SwiftURL"],
-    "PE_LIBRARY": ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
+    "ELF_LIBRARY": NATIVE_LIBRARY_ECOSYSTEMS,
+    "MACHO_LIBRARY": [*NATIVE_LIBRARY_ECOSYSTEMS, "SwiftURL"],
+    "PE_LIBRARY": NATIVE_LIBRARY_ECOSYSTEMS,
     # Wappalyzer sends its category name as the library type.
     "JavaScript libraries": ["npm"],
     "JavaScript frameworks": ["npm"],
