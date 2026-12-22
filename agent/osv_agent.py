@@ -455,11 +455,6 @@ def _npm_package_name(display_name: str) -> str:
     return "-".join(name.split())
 
 
-def _normalize_pypi_name(distribution_name: str) -> str:
-    """Return the normalised PyPI name of a distribution (PEP 503), e.g. `Flask_Cors` -> `flask-cors`."""
-    return re.sub(r"[-_.]+", "-", distribution_name.strip()).lower()
-
-
 def _service_location(message: m.Message) -> str | None:
     """Return the `host:port` a service library fingerprint was found on, so each asset gets its own finding."""
     if message.selector == DOMAIN_NAME_SERVICE_LIBRARY_SELECTOR:
@@ -1010,7 +1005,7 @@ class OSVAgent(
         if message.selector in SERVICE_LIBRARY_SELECTORS and ecosystem == "npm":
             package_name = _npm_package_name(str(package_name))
         if ecosystem == "PyPI":
-            package_name = _normalize_pypi_name(str(package_name))
+            package_name = osv_output_handler.normalize_pypi_name(str(package_name))
 
         if package_type == "ALPINE_PACKAGE":
             api_result, ecosystem = self._query_alpine_branches(

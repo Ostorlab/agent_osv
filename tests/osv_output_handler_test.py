@@ -986,3 +986,27 @@ def testParseVulnerabilitiesOsvApi_whenRecordsLackDetails_keepsTheAvailableText(
         "- [CVE-2026-1](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-1) : Text\n"
         "- [CVE-2026-2](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-2) : \n"
     )
+
+
+@pytest.mark.parametrize(("ecosystem", "expected"), [("PyPI", ["4.0.2"]), ("npm", [])])
+def testGetFixedVersions_whenEntrySpellsTheNameDifferently_matchesItOnPyPIOnly(
+    ecosystem: str, expected: list[str]
+) -> None:
+    """PyPI treats `Flask_Cors` and `flask-cors` as one distribution, other ecosystems as two packages."""
+    affected = [
+        {
+            "package": {"ecosystem": ecosystem, "name": "Flask_Cors"},
+            "ranges": [
+                {
+                    "type": "ECOSYSTEM",
+                    "events": [{"introduced": "0"}, {"fixed": "4.0.2"}],
+                }
+            ],
+        }
+    ]
+
+    endpoints, _ = osv_output_handler._get_fixed_versions(
+        affected, "flask-cors", package_version="3.0.0", ecosystem=ecosystem
+    )
+
+    assert endpoints == expected

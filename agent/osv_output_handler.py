@@ -553,6 +553,18 @@ def _covers_version(
     return True
 
 
+def normalize_pypi_name(distribution_name: str) -> str:
+    """Return the normalised PyPI name of a distribution (PEP 503), e.g. `Flask_Cors` -> `flask-cors`."""
+    return re.sub(r"[-_.]+", "-", distribution_name.strip()).lower()
+
+
+def _is_same_package(entry_name: str, package_name: str, ecosystem: str | None) -> bool:
+    """Tell whether an advisory entry names the package, comparing PyPI names in their normalised form."""
+    if ecosystem == "PyPI":
+        return normalize_pypi_name(entry_name) == normalize_pypi_name(package_name)
+    return entry_name.lower() == package_name.lower()
+
+
 def _get_fixed_versions(
     affected_data: list[dict[str, Any]] | None,
     package_name: str | None,
@@ -616,7 +628,7 @@ def _get_fixed_versions(
         if (
             package_name is not None
             and entry_name is not None
-            and entry_name.lower() != package_name.lower()
+            and _is_same_package(entry_name, package_name, ecosystem) is False
         ):
             continue
         entry_ecosystem = package.get("ecosystem")
