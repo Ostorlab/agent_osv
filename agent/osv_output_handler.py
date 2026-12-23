@@ -11,6 +11,7 @@ from typing import Any, Protocol
 import semver
 from ostorlab.agent.kb import kb
 from ostorlab.agent.mixins import agent_report_vulnerability_mixin
+from packaging import version as packaging_version
 
 from agent import alpine_release, cve_service_api
 
@@ -316,10 +317,13 @@ def parse_vulnerabilities_osv_api(
         # version: no endpoint can be recommended for this package.
         fixed_version = ""
     else:
-        if _is_alpine_only(whitelisted_ecosystems) is True:
-            fixed_version = _get_highest_apk_version(fixed_versions, package_name)
-        else:
+        parse_version = _select_version_parser(whitelisted_ecosystems, ecosystem)
+        if parse_version is _parse_version_key:
             fixed_version = _get_highest_fixed_version(fixed_versions, package_name)
+        else:
+            fixed_version = _get_highest_ordered_version(
+                fixed_versions, package_name, parse_version
+            )
     return [
         VulnData(
             package_name=package_name,
@@ -514,10 +518,24 @@ def _is_alpine_only(whitelisted_ecosystems: list[str] | None) -> bool:
     return whitelisted_ecosystems == ["Alpine"]
 
 
-def _select_version_parser(whitelisted_ecosystems: list[str] | None) -> VersionParser:
-    """The version parser of the queried ecosystem: apk ordering for Alpine alone, semver otherwise."""
+def _parse_pypi_version(version: str) -> packaging_version.Version | None:
+    """The PyPI key of a version string, or None when it is not a Python package version."""
+    try:
+        return packaging_version.Version(version)
+    except packaging_version.InvalidVersion:
+        return None
+
+
+def _select_version_parser(
+    whitelisted_ecosystems: list[str] | None, ecosystem: str | None
+) -> VersionParser:
+    """The version parser of the queried ecosystem: apk ordering for Alpine alone, PyPI ordering for PyPI,
+    semver otherwise.
+    """
     if _is_alpine_only(whitelisted_ecosystems) is True:
         return alpine_release.parse_version
+    if ecosystem == "PyPI":
+        return _parse_pypi_version
     return _parse_version_key
 
 
@@ -615,7 +633,7 @@ def _get_fixed_versions(
     """
     if affected_data is None:
         return [], False
-    parse_version = _select_version_parser(whitelisted_ecosystems)
+    parse_version = _select_version_parser(whitelisted_ecosystems, ecosystem)
     version_key = (
         parse_version(package_version) if package_version is not None else None
     )
@@ -706,13 +724,13 @@ def _get_highest_fixed_version(
     return f"{highest.major}.{highest.minor}.{highest.patch}"
 
 
-def _get_highest_apk_version(
-    fixed_versions: list[str], package_name: str | None
+def _get_highest_ordered_version(
+    fixed_versions: list[str], package_name: str | None, parse_version: VersionParser
 ) -> str:
-    """Return the highest valid apk fixed version, `-rN` revision included."""
-    parsed_versions: list[tuple[alpine_release.VersionKey, str]] = []
+    """Return the highest valid fixed version in the ordering of `parse_version`, written as the advisory does."""
+    parsed_versions: list[tuple[VersionKey, str]] = []
     for fixed_version in fixed_versions:
-        version_key = alpine_release.parse_version(fixed_version)
+        version_key = parse_version(fixed_version)
         if version_key is None:
             logger.warning(
                 "Ignoring invalid fixed version `%s` for %s package.",

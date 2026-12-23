@@ -1058,3 +1058,58 @@ def testGetFixedVersions_whenEntrySpellsTheNameDifferently_matchesItOnPyPIOnly(
     )
 
     assert endpoints == expected
+
+
+@pytest.mark.parametrize(
+    ("package_name", "installed", "intervals", "expected"),
+    [
+        ("pyyaml", "5.3.1", [("0", "5.4")], "5.4"),
+        ("django", "4.2", [("0", "4.2.1"), ("5.0", "5.0.1")], "4.2.1"),
+    ],
+)
+def testParseVulnerabilitiesOsvApi_whenPyPIVersionsAreNotSemver_recommendsTheFixOfTheInstalledBranch(
+    mocker: plugin.MockerFixture,
+    package_name: str,
+    installed: str,
+    intervals: list[tuple[str, str]],
+    expected: str,
+) -> None:
+    """Python package versions with two components are compared in the PyPI order."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {
+                "id": "GHSA-1",
+                "aliases": ["CVE-2026-1"],
+                "affected": [
+                    {
+                        "package": {"name": package_name, "ecosystem": "PyPI"},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [
+                                    {"introduced": introduced},
+                                    {"fixed": fixed},
+                                ],
+                            }
+                            for introduced, fixed in intervals
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name=package_name,
+        package_version=installed,
+        ecosystem="PyPI",
+    )
+
+    assert parsed[0].fixed_version == expected
