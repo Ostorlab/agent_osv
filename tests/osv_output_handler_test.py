@@ -679,8 +679,7 @@ def testGetHighestFixedVersion_whenEndpointCarriesDistroSuffix_emitsCanonicalSem
 ):
     """The aggregate emits the parsed version's major.minor.patch, never the
     raw string — the safety net for an endpoint that enters the collection
-    through a whitelist that deliberately includes a distribution ecosystem
-    (the native-library pipeline). ``3.5.1+dfsg-1`` must be recommended as
+    through a query scoped to a distribution. ``3.5.1+dfsg-1`` must be recommended as
     ``3.5.1``, not verbatim."""
     assert (
         osv_output_handler._get_highest_fixed_version(
@@ -690,33 +689,68 @@ def testGetHighestFixedVersion_whenEndpointCarriesDistroSuffix_emitsCanonicalSem
     )
 
 
-def testGetFixedVersions_whenWhitelistCoversDistroEcosystem_keepsEntry() -> None:
-    """The distribution skip applies only to unscoped queries: a query whose
-    whitelist deliberately includes a distribution ecosystem (the
-    native-library pipeline whitelists Alpine/Debian) still collects those
-    entries' endpoints — the semver aggregate and the normalized emission,
-    not the entry-level skip, are what keep the recommendation clean."""
-    affected = [
-        {
-            "package": {"ecosystem": "Debian", "name": "jquery"},
-            "ranges": [
-                {
-                    "type": "ECOSYSTEM",
-                    "events": [{"introduced": "0"}, {"fixed": "3.5.1+dfsg-1"}],
-                }
-            ],
-        }
-    ]
+@pytest.mark.parametrize(
+    ("package_name", "installed", "cve", "distribution_fixes"),
+    [
+        (
+            "libssh2",
+            "1.11.0",
+            "CVE-2025-15661",
+            [("Alpine:v3.22", "1.11.1-r3"), ("Alpine:v3.25", "1.11.1-r4")],
+        ),
+        (
+            "libwebp",
+            "1.3.0",
+            "CVE-2023-4863",
+            [("Alpine:v3.17", "1.2.4-r3"), ("Alpine:v3.25", "1.3.1-r1")],
+        ),
+    ],
+)
+def testParseVulnerabilitiesOsvApi_whenNativeLibraryFixIsADistributionRevision_recommendsNoVersion(
+    mocker: plugin.MockerFixture,
+    package_name: str,
+    installed: str,
+    cve: str,
+    distribution_fixes: list[tuple[str, str]],
+) -> None:
+    """The Alpine revisions patch upstream releases that are still vulnerable: the CVE is reported and no fixed
+    version is named."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {
+                "id": f"ALPINE-{cve}",
+                "upstream": [cve],
+                "affected": [
+                    {
+                        "package": {"name": package_name, "ecosystem": ecosystem},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [{"introduced": "0"}, {"fixed": fixed}],
+                            }
+                        ],
+                    }
+                    for ecosystem, fixed in distribution_fixes
+                ],
+            }
+        ]
+    }
 
-    endpoints, _ = osv_output_handler._get_fixed_versions(
-        affected,
-        "jquery",
-        package_version="2.2.0",
-        whitelisted_ecosystems=["Debian"],
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name=package_name,
+        package_version=installed,
+        whitelisted_ecosystems=["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
     )
 
-    assert endpoints == ["3.5.1+dfsg-1"]
-    assert osv_output_handler._get_highest_fixed_version(endpoints, "jquery") == "3.5.1"
+    assert parsed[0].cves == [cve]
+    assert parsed[0].fixed_version == ""
 
 
 @pytest.mark.parametrize(
