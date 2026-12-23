@@ -607,18 +607,19 @@ def _get_fixed_versions(
     Only the entries whose package name matches the queried package
     (case-insensitive; an entry without a package is treated as the queried
     package) and whose ecosystem matches, when one is given, are considered.
-    For an **unscoped** query (neither ``ecosystem`` nor
-    ``whitelisted_ecosystems``), distribution-namespace entries
+    For a query that names no distribution (no ``ecosystem``, and a whitelist
+    that is not Alpine alone, such as the native libraries one),
+    distribution-namespace entries
     (``Debian:11``, ``AlmaLinux:8``, ... — see
     ``_is_distribution_ecosystem``) are skipped before collecting endpoints:
     a distro's fixed version is expressed in the distribution's own version
     scheme, is not actionable for an upstream consumer, and — when it happens
     to parse as semver (``3.5.1+dfsg-1`` parses as build metadata,
     ``3.4.6-6.el8`` as a pre-release) — can outrank the real ecosystem
-    endpoint. Distro endpoints therefore never enter the recommendation
-    through a query that did not target them; the semver aggregate's
-    parse-drop remains as the net for anything whitelisted on purpose (the
-    native-library pipeline whitelists distro ecosystems).
+    endpoint. A distro revision can also carry a backported patch: the
+    ``libssh2`` fix ``1.11.1-r4`` patches an upstream ``1.11.1`` that is
+    still vulnerable. The records of whitelisted distributions are reported,
+    without their endpoints entering the recommendation.
     Within the kept entries, every interval that covers the detected version
     contributes its ``fixed`` endpoint; the aggregate recommendation then
     takes the maximum, which names the branch the user can stay on.
@@ -637,7 +638,9 @@ def _get_fixed_versions(
     version_key = (
         parse_version(package_version) if package_version is not None else None
     )
-    unscoped_query = ecosystem is None and not whitelisted_ecosystems
+    has_no_distribution = (
+        ecosystem is None and _is_alpine_only(whitelisted_ecosystems) is False
+    )
     fixed_versions: list[str] = []
     has_unfixed_covering_interval = False
     for affected in affected_data:
@@ -656,7 +659,10 @@ def _get_fixed_versions(
             and _is_ecosystem_accepted(entry_ecosystem, [ecosystem]) is False
         ):
             continue
-        if unscoped_query and _is_distribution_ecosystem(entry_ecosystem):
+        if (
+            has_no_distribution is True
+            and _is_distribution_ecosystem(entry_ecosystem) is True
+        ):
             continue
         for ranges_data in affected.get("ranges", []):
             if ranges_data.get("type") == "GIT":
