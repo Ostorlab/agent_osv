@@ -7,10 +7,8 @@ several releases ship the same revision, the newest one is returned.
 
 import io
 import logging
-import math
 import re
 import tarfile
-import time
 import zlib
 
 import requests
@@ -20,7 +18,6 @@ INDEX_ARCH = "x86_64"
 INDEX_REPOSITORIES = ("main", "community")
 INDEX_FILE_NAME = "APKINDEX"
 INDEX_TIMEOUT_SECONDS = 15
-INDEX_RETRY_SECONDS = 900
 
 VERSION_PATTERN = re.compile(
     r"(?P<numbers>\d+(?:\.\d+)*)(?P<letter>[a-z]?)"
@@ -44,7 +41,7 @@ VersionKey = tuple[tuple[int, ...], str, tuple[tuple[int, int], ...], int]
 
 logger = logging.getLogger(__name__)
 
-_RELEASE_INDEXES: dict[str, tuple[frozenset[tuple[str, str]], float]] = {}
+_RELEASE_INDEXES: dict[str, frozenset[tuple[str, str]]] = {}
 
 
 def parse_version(version: str) -> VersionKey | None:
@@ -86,15 +83,14 @@ def _parse_index(content: bytes) -> frozenset[tuple[str, str]]:
 
 
 def _load_release_index(release: str) -> frozenset[tuple[str, str]]:
-    """The packages of a release, downloaded once per process when every repository is read.
+    """The packages of a release, downloaded once per process.
 
     A repository that cannot be fetched or read ends the download: the packages read before it are kept, and the
-    release is downloaded again by the first lookup after `INDEX_RETRY_SECONDS`.
+    release is not asked again.
     """
     cached = _RELEASE_INDEXES.get(release)
-    if cached is not None and time.monotonic() < cached[1]:
-        return cached[0]
-    expires_at = math.inf
+    if cached is not None:
+        return cached
     packages: set[tuple[str, str]] = set()
     for repository in INDEX_REPOSITORIES:
         url = APKINDEX_URL.format(
@@ -113,10 +109,9 @@ def _load_release_index(release: str) -> frozenset[tuple[str, str]]:
             OSError,
         ) as e:
             logger.warning("Could not read the Alpine index %s: %s", url, e)
-            expires_at = time.monotonic() + INDEX_RETRY_SECONDS
             break
     index = frozenset(packages)
-    _RELEASE_INDEXES[release] = (index, expires_at)
+    _RELEASE_INDEXES[release] = index
     return index
 
 

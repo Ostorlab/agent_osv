@@ -53,13 +53,6 @@ SUPPORTED_OSV_FILE_NAMES = [
 _SUPPORTED_FILE_NAMES_LOWER = {name.lower(): name for name in SUPPORTED_OSV_FILE_NAMES}
 
 ALPINE_BRANCH_ECOSYSTEMS = [
-    "Alpine:v3.10",
-    "Alpine:v3.11",
-    "Alpine:v3.12",
-    "Alpine:v3.13",
-    "Alpine:v3.14",
-    "Alpine:v3.15",
-    "Alpine:v3.16",
     "Alpine:v3.17",
     "Alpine:v3.18",
     "Alpine:v3.19",
@@ -70,8 +63,6 @@ ALPINE_BRANCH_ECOSYSTEMS = [
     "Alpine:v3.24",
     "Alpine:v3.25",
 ]
-
-ALPINE_MAX_FAILED_QUERIES = 3
 
 NATIVE_LIBRARY_ECOSYSTEMS = ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"]
 
@@ -660,8 +651,7 @@ class OSVAgent(
         """Query the Alpine release the package belongs to, or every supported release when it matches none.
 
         OSV only answers Alpine queries scoped to a release (`Alpine:v3.20`), and an apk carries no release: the
-        release is found from the package indexes the releases publish. Advisories are deduplicated by id. The
-        remaining releases are left out after `ALPINE_MAX_FAILED_QUERIES` queries in a row fail.
+        release is found from the package indexes the releases publish. Advisories are deduplicated by id.
 
         Returns:
             The advisories, None when no queried release answered, and the ecosystem of the identified release, None
@@ -680,7 +670,6 @@ class OSVAgent(
             branch_ecosystems = ALPINE_BRANCH_ECOSYSTEMS
         vulnerabilities: dict[str, dict[str, typing.Any]] = {}
         answered = False
-        failed_in_a_row = 0
         for branch_ecosystem in branch_ecosystems:
             result = self._query_osv_api(
                 package_name=package_name,
@@ -688,17 +677,7 @@ class OSVAgent(
                 ecosystem=branch_ecosystem,
             )
             if result is None:
-                failed_in_a_row += 1
-                if failed_in_a_row == ALPINE_MAX_FAILED_QUERIES:
-                    logger.warning(
-                        "Stopping the Alpine queries of %s@%s after %d failures in a row",
-                        package_name,
-                        version,
-                        failed_in_a_row,
-                    )
-                    break
                 continue
-            failed_in_a_row = 0
             answered = True
             for vulnerability in result.get("vulns", []):
                 vulnerabilities[str(vulnerability.get("id"))] = vulnerability

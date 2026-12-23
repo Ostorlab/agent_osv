@@ -132,7 +132,7 @@ def testFindRelease_whenCalledTwice_downloadsEachIndexOnce(
 def testFindRelease_whenIndexDownloadFailedBefore_doesNotRetryIt(
     mocker: plugin.MockerFixture,
 ) -> None:
-    """A release whose index failed to download is not asked again right away."""
+    """A release whose index failed to download is skipped by later lookups."""
     get = mocker.patch(
         "agent.alpine_release.requests.get",
         side_effect=requests.ConnectionError("down"),
@@ -144,25 +144,6 @@ def testFindRelease_whenIndexDownloadFailedBefore_doesNotRetryIt(
 
     assert get.call_count == calls
     assert calls == len(RELEASES)
-
-
-def testFindRelease_whenIndexDownloadFailedLongAgo_downloadsItAgain(
-    mocker: plugin.MockerFixture,
-) -> None:
-    """A mirror failure that has passed does not hide the release for the rest of the scan."""
-    clock = mocker.patch("time.monotonic", return_value=1000.0)
-    mocker.patch(
-        "agent.alpine_release.requests.get",
-        side_effect=requests.ConnectionError("down"),
-    )
-    failed = alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
-    _mock_indexes(mocker, {"v3.20": [("curl", "curl", "8.14.1-r2")]})
-    clock.return_value = 1000.0 + 86400
-
-    release = alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
-
-    assert failed is None
-    assert release == "v3.20"
 
 
 @pytest.mark.parametrize(
