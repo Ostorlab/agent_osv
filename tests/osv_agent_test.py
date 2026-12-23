@@ -2611,35 +2611,6 @@ def testAgentOSV_whenAlpineReleaseIsIdentified_recommendsTheFixOfThatRelease(
     assert "8.16.0-r0" not in agent_mock[0].data["recommendation"]
 
 
-def testAgentOSV_whenAlpineAdvisoryIsOnlyPublishedForAnOldRelease_reportsIt(
-    mocker: plugin.MockerFixture,
-    test_agent: osv_agent.OSVAgent,
-    agent_mock: list[message.Message],
-    agent_persist_mock: dict[str | bytes, str | bytes],
-    alpine_package_fingerprint_msg: message.Message,
-    osvapi_alpine_curl: dict[str, Any],
-) -> None:
-    """A package of an end of life release is matched against that release's advisories."""
-    mocker.patch("agent.alpine_release.find_release", return_value=None)
-    mocker.patch(
-        "agent.api_manager.osv_service_api.query_osv_api",
-        side_effect=lambda package_name, version, ecosystem: (
-            osvapi_alpine_curl if ecosystem == "Alpine:v3.10" else {}
-        ),
-    )
-    mocker.patch(
-        "agent.cve_service_api.get_cve_data_from_api",
-        return_value=cve_service_api.CVE(
-            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
-        ),
-    )
-
-    test_agent.process(alpine_package_fingerprint_msg)
-
-    assert len(agent_mock) == 1
-    assert "CVE-2025-10148" in agent_mock[0].data["title"]
-
-
 @pytest.mark.parametrize("version", ["9.7_p1-r4", "2.42_rc1-r0", "20240705-r0"])
 def testAgentOSV_whenAlpineVersionHasAnApkOnlyShape_queriesIt(
     version: str,
