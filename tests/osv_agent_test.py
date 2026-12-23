@@ -724,6 +724,12 @@ def testAgentOSV_whenElfLibraryFingerprintMessage_shouldExcludeNpmEcosystemVulnz
             ]
         },
     )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
 
     test_agent.process(elf_library_fingerprint_msg)
 
@@ -737,26 +743,35 @@ def testAgentOSV_whenAndroidLibraryFingerprintMessage_shouldEmitVulnWithVulnLoca
     android_library_finger_print: message.Message,
     mocker: plugin.MockerFixture,
 ) -> None:
-    """For fingerprints of elf or macho files, we do not know the corresponding osv ecosystem.
-    We use a list of accepted ecosystems.
-    This unit test ensures no vulnz of excluded ecosystems are reported.
-    """
+    """A library found in an Android store application is reported on that application."""
     mocker.patch(
         "agent.api_manager.osv_service_api.query_osv_api",
         return_value={
             "vulns": [
                 {
-                    "id": "GHSA-0000-0000-0000",
-                    "aliases": ["CVE-2023-0001"],
-                    "affected": [{"package": {"ecosystem": "npm", "name": "opencv"}}],
+                    "id": "ALPINE-CVE-2023-0001",
+                    "upstream": ["CVE-2023-0001"],
+                    "affected": [
+                        {"package": {"ecosystem": "Alpine:v3.16", "name": "opencv"}}
+                    ],
                 }
             ]
         },
     )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
 
     test_agent.process(android_library_finger_print)
 
-    assert len(agent_mock) == 0
+    assert len(agent_mock) == 1
+    assert "CVE-2023-0001" in agent_mock[0].data["title"]
+    assert agent_mock[0].data["vulnerability_location"]["android_store"] == {
+        "package_name": android_library_finger_print.data["package_name"]
+    }
 
 
 def testAgentOSV_whenUpperCaseApiEmptyLowerIsNot_returnsVulnz(
@@ -2594,6 +2609,35 @@ def testAgentOSV_whenAlpineReleaseIsIdentified_recommendsTheFixOfThatRelease(
     assert len(agent_mock) == 1
     assert "8.14.1-r2" in agent_mock[0].data["recommendation"]
     assert "8.16.0-r0" not in agent_mock[0].data["recommendation"]
+
+
+def testAgentOSV_whenAlpineAdvisoryIsOnlyPublishedForAnOldRelease_reportsIt(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    alpine_package_fingerprint_msg: message.Message,
+    osvapi_alpine_curl: dict[str, Any],
+) -> None:
+    """A package of an end of life release is matched against that release's advisories."""
+    mocker.patch("agent.alpine_release.find_release", return_value=None)
+    mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        side_effect=lambda package_name, version, ecosystem: (
+            osvapi_alpine_curl if ecosystem == "Alpine:v3.10" else {}
+        ),
+    )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    test_agent.process(alpine_package_fingerprint_msg)
+
+    assert len(agent_mock) == 1
+    assert "CVE-2025-10148" in agent_mock[0].data["title"]
 
 
 @pytest.mark.parametrize("version", ["9.7_p1-r4", "2.42_rc1-r0", "20240705-r0"])

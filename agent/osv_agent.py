@@ -53,6 +53,13 @@ SUPPORTED_OSV_FILE_NAMES = [
 _SUPPORTED_FILE_NAMES_LOWER = {name.lower(): name for name in SUPPORTED_OSV_FILE_NAMES}
 
 ALPINE_BRANCH_ECOSYSTEMS = [
+    "Alpine:v3.10",
+    "Alpine:v3.11",
+    "Alpine:v3.12",
+    "Alpine:v3.13",
+    "Alpine:v3.14",
+    "Alpine:v3.15",
+    "Alpine:v3.16",
     "Alpine:v3.17",
     "Alpine:v3.18",
     "Alpine:v3.19",

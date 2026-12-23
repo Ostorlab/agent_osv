@@ -486,6 +486,46 @@ def testParseVulnerabilitiesOsvApi_whenEcosystemGiven_ignoresOtherEcosystemEntri
     assert parsed[0].fixed_version == "3.0.0"
 
 
+def testParseVulnerabilitiesOsvApi_whenEcosystemIsVersioned_keepsTheFixOfTheQueriedDistroOnly(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A `Debian` query takes the fix of the `Debian:10` entry and skips the entry of another distribution."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    record = {
+        "id": "DEBIAN-CVE-2023-23916",
+        "upstream": ["CVE-2023-23916"],
+        "affected": [
+            {
+                "package": {"name": "curl", "ecosystem": ecosystem},
+                "ranges": [
+                    {
+                        "type": "ECOSYSTEM",
+                        "events": [{"introduced": "0"}, {"fixed": fixed}],
+                    }
+                ],
+            }
+            for ecosystem, fixed in (
+                ("Debian:10", "7.64.0-4+deb10u5"),
+                ("Alpine:v3.10", "7.66.0-r0"),
+            )
+        ],
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output={"vulns": [record]},
+        package_name="curl",
+        package_version="7.63.0",
+        ecosystem="Debian",
+    )
+
+    assert parsed[0].fixed_version == "7.64.0"
+
+
 def testWhitelistVulnz_whenMatchIsNotTheFirstAffectedEntry_keepsVuln() -> None:
     """A record whose first affected entry belongs to a non-whitelisted
     ecosystem but that also lists a whitelisted one must be kept: the old
@@ -757,9 +797,16 @@ def testParseVulnerabilitiesOsvApi_whenEcosystemsAreVersioned_keepsDistroRecords
 
 
 def testParseVulnerabilitiesOsvApi_whenEcosystemIsNotWhitelisted_dropsRecords(
+    mocker: plugin.MockerFixture,
     osvapi_busybox_unscoped: dict[str, Any],
 ) -> None:
     """A versioned ecosystem outside the whitelist is still dropped."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
     parsed = osv_output_handler.parse_vulnerabilities_osv_api(
         output=osvapi_busybox_unscoped,
         package_name="busybox",
@@ -768,6 +815,7 @@ def testParseVulnerabilitiesOsvApi_whenEcosystemIsNotWhitelisted_dropsRecords(
     )
 
     assert parsed[0].cves == []
+    assert list(osv_output_handler.construct_vuln(parsed)) == []
 
 
 def testParseVulnerabilitiesOsvApi_whenCveIsInUpstream_extractsIt(
