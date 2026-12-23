@@ -2640,6 +2640,45 @@ def testAgentOSV_whenAlpineAdvisoryIsOnlyPublishedForAnOldRelease_reportsIt(
     assert "CVE-2025-10148" in agent_mock[0].data["title"]
 
 
+def testAgentOSV_whenOsvKeepsFailingForAnAlpinePackage_stopsQueryingReleases(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    alpine_package_fingerprint_msg: message.Message,
+) -> None:
+    """An unreachable OSV costs one message a few queries, not one per release."""
+    mocker.patch("agent.alpine_release.find_release", return_value=None)
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        side_effect=requests.ConnectTimeout,
+    )
+
+    test_agent.process(alpine_package_fingerprint_msg)
+
+    assert query.call_count == 3
+    assert len(agent_mock) == 0
+
+
+def testAgentOSV_whenSomeAlpineQueriesFail_queriesEveryRelease(
+    mocker: plugin.MockerFixture,
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    alpine_package_fingerprint_msg: message.Message,
+) -> None:
+    """Failures separated by answers do not cut the search short."""
+    mocker.patch("agent.alpine_release.find_release", return_value=None)
+    query = mocker.patch(
+        "agent.api_manager.osv_service_api.query_osv_api",
+        side_effect=[None, None, {}] * len(osv_agent.ALPINE_BRANCH_ECOSYSTEMS),
+    )
+
+    test_agent.process(alpine_package_fingerprint_msg)
+
+    assert query.call_count == len(osv_agent.ALPINE_BRANCH_ECOSYSTEMS)
+
+
 @pytest.mark.parametrize("version", ["9.7_p1-r4", "2.42_rc1-r0", "20240705-r0"])
 def testAgentOSV_whenAlpineVersionHasAnApkOnlyShape_queriesIt(
     version: str,

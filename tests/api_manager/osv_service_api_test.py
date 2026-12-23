@@ -34,4 +34,5 @@ def testQueryOSVOutput_withPackage_returnListOfVulnerabilities(
     post_mock.assert_called_once_with(
         osv_service_api.OSV_ENDPOINT,
         json={"version": "2.4.1", "package": {"name": "jinja2", "ecosystem": "PyPI"}},
+        timeout=30,
     )
