@@ -40,6 +40,7 @@ def testDetectFileName_whenContentIsSbom_returnsNameOfItsFormat(
         b'{"spdxVersion": null}',
         b'<project xmlns="http://maven.apache.org/POM/4.0.0"></project>',
         b"\xdd\xff\x00",
+        pytest.param(b'{"a":' * 1_000_000, id="deeply nested JSON"),
     ],
 )
 def testDetectFileName_whenContentIsNotSbom_returnsNone(content: bytes) -> None:

@@ -51,10 +51,10 @@ def detect_file_name(content: bytes) -> str | None:
 
 
 def _detect_json_file_name(document: bytes) -> str | None:
-    """Return the file name of a JSON SBOM, None when the JSON is invalid or is not an SBOM."""
+    """Return the file name of a JSON SBOM, None when the JSON is invalid, nested too deeply or not an SBOM."""
     try:
         parsed = json.loads(document)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         return None
     if parsed.get("bomFormat") == "CycloneDX":
         return CYCLONEDX_JSON_FILE_NAME
