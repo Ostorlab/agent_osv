@@ -94,12 +94,63 @@ def testFindRelease_whenSubpackageListsTheOrigin_matchesOnOrigin(
 def testFindRelease_whenNoIndexListsTheVersion_returnsNone(
     mocker: plugin.MockerFixture,
 ) -> None:
-    """A revision absent from every index identifies no release."""
-    _mock_indexes(mocker, {"v3.20": [("curl", "curl", "8.14.1-r2")]})
+    """A version newer than every index, or of another upstream release, identifies no release."""
+    _mock_indexes(
+        mocker,
+        {
+            "v3.20": [("curl", "curl", "8.14.1-r2")],
+            "v3.21": [("curl", "curl", "8.17.0-r5")],
+        },
+    )
 
-    release = alpine_release.find_release("curl", "8.14.1-r1", RELEASES)
+    release = alpine_release.find_release("curl", "8.14.1-r3", RELEASES)
 
     assert release is None
+
+
+def testFindRelease_whenThePackageIsOutdated_returnsTheReleaseShippingAHigherRevision(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An index lists the current revision only, so an older revision of the same version matches it."""
+    _mock_indexes(
+        mocker,
+        {
+            "v3.19": [("openssh", "openssh", "9.6_p1-r3")],
+            "v3.20": [("openssh", "openssh", "9.7_p1-r6")],
+            "v3.21": [("openssh", "openssh", "9.9_p2-r1")],
+        },
+    )
+
+    release = alpine_release.find_release("openssh", "9.7_p1-r5", RELEASES)
+
+    assert release == "v3.20"
+
+
+@pytest.mark.parametrize(
+    "version,expected",
+    [
+        ("1.36.1-r5", "v3.19"),
+        ("1.36.1-r15", "v3.19"),
+        ("1.36.1-r25", "v3.20"),
+        ("1.36.1-r31", "v3.20"),
+    ],
+)
+def testFindRelease_whenSeveralReleasesShipAHigherRevision_returnsTheClosest(
+    mocker: plugin.MockerFixture, version: str, expected: str
+) -> None:
+    """The release with the closest revision is the one the outdated package was built for."""
+    _mock_indexes(
+        mocker,
+        {
+            "v3.19": [("busybox", "busybox", "1.36.1-r21")],
+            "v3.20": [("busybox", "busybox", "1.36.1-r31")],
+            "v3.21": [("busybox", "busybox", "1.37.0-r15")],
+        },
+    )
+
+    release = alpine_release.find_release("busybox", version, RELEASES)
+
+    assert release == expected
 
 
 def testFindRelease_whenIndexDownloadFails_returnsNone(
