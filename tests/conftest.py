@@ -1,18 +1,22 @@
 """Pytest fixture for the osv agent."""
 
+import io
 import json
 import pathlib
 import subprocess
+import tarfile
 from collections.abc import Callable
 from typing import Any
 
 import pytest
+import requests
 from ostorlab.agent import definitions as agent_definitions
 from ostorlab.agent.message import message
 from ostorlab.runtimes import definitions as runtime_definitions
 from ostorlab.utils import definitions as utils_definitions
+from pytest_mock import plugin
 
-from agent import osv_agent
+from agent import alpine_release, cve_service_api, osv_agent
 
 SVG_CONTENT = b"""<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <circle cx="50" cy="50" r="40" stroke="black" stroke-width="3" fill="red" />
@@ -491,3 +495,116 @@ def osv_agent_with_scope_factory(
             return osv_agent.OSVAgent(definition, settings)
 
     return _build
+
+
+def _read_json_file(name: str) -> dict[str, Any]:
+    """Read a JSON fixture from the tests files directory."""
+    path = pathlib.Path(__file__).parent / "files" / name
+    json_data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return json_data
+
+
+@pytest.fixture
+def osvapi_busybox_unscoped() -> dict[str, Any]:
+    """Trimmed OSV API answer for busybox queried without an ecosystem."""
+    return _read_json_file("osvapi_busybox_noeco.json")
+
+
+@pytest.fixture
+def osvapi_curl_debian10() -> dict[str, Any]:
+    """OSV API answer for curl queried with the Debian:10 ecosystem."""
+    return _read_json_file("osvapi_curl_Debian10.json")
+
+
+@pytest.fixture
+def osvapi_putty_unscoped() -> dict[str, Any]:
+    """Trimmed OSV API answer for putty queried without an ecosystem."""
+    return _read_json_file("osvapi_putty_noeco.json")
+
+
+@pytest.fixture
+def pe_library_fingerprint_msg() -> message.Message:
+    """Library fingerprint of a Windows PE file."""
+    selector = "v3.fingerprint.file.library"
+    msg_data = {
+        "library_name": "putty",
+        "library_version": "0.80.0",
+        "library_type": "PE_LIBRARY",
+    }
+    return message.Message.from_data(selector, data=msg_data)
+
+
+@pytest.fixture(autouse=True)
+def clear_cve_cache() -> None:
+    """Start every test with an empty NVD lookup cache."""
+    cve_service_api._cve_cache.clear()
+
+
+@pytest.fixture
+def alpine_package_fingerprint_msg() -> message.Message:
+    """Library fingerprint of an Alpine package."""
+    selector = "v3.fingerprint.file.library"
+    msg_data = {
+        "library_name": "curl",
+        "library_version": "8.14.1-r1",
+        "library_type": "ALPINE_PACKAGE",
+    }
+    return message.Message.from_data(selector, data=msg_data)
+
+
+@pytest.fixture
+def osvapi_alpine_curl() -> dict[str, Any]:
+    """OSV answer for curl 8.14.1-r1 on Alpine:v3.20: an advisory fixed in 8.14.1-r2."""
+    return {
+        "vulns": [
+            {
+                "id": "ALPINE-CVE-2025-10148",
+                "details": "curl's WebSocket code did not update the mask pattern for each frame.",
+                "aliases": ["CVE-2025-10148"],
+                "affected": [
+                    {
+                        "package": {"name": "curl", "ecosystem": "Alpine:v3.20"},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [
+                                    {"introduced": "8.11.0"},
+                                    {"fixed": "8.14.1-r2"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+
+def _serve_alpine_curl_index(url: str, timeout: int) -> requests.Response:
+    """Answer an index download: curl 8.14.1-r2 in `v3.20`, 8.14.1-r3 in `v3.21`, no package elsewhere."""
+    versions = {"v3.20": "8.14.1-r2", "v3.21": "8.14.1-r3"}
+    version = versions.get(url.split("/")[4]) if "/main/" in url else None
+    data = b"" if version is None else f"P:curl\nV:{version}\no:curl\n".encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        info = tarfile.TarInfo("APKINDEX")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    response = requests.Response()
+    response.status_code = 200
+    response._content = buffer.getvalue()
+    return response
+
+
+@pytest.fixture
+def alpine_curl_indexes(mocker: plugin.MockerFixture) -> None:
+    """Publish Alpine indexes in which curl 8.14.1-r1 fits `v3.20` and `v3.21`."""
+    mocker.patch(
+        "agent.alpine_release.requests.get", side_effect=_serve_alpine_curl_index
+    )
+
+
+@pytest.fixture(autouse=True)
+def clear_alpine_release_indexes() -> None:
+    """Start every test without cached Alpine indexes."""
+    alpine_release._RELEASE_INDEXES.clear()

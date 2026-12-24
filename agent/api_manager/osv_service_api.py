@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 OSV_ENDPOINT = "https://api.osv.dev/v1/query"
 NUMBER_RETRIES = 3
 WAIT_BETWEEN_RETRIES = 2
+REQUEST_TIMEOUT = 30
 
 
 @dataclasses.dataclass
@@ -57,7 +58,7 @@ def query_osv_api(
             "package": {"name": package_name},
         }
 
-    response = requests.post(OSV_ENDPOINT, json=data)
+    response = requests.post(OSV_ENDPOINT, json=data, timeout=REQUEST_TIMEOUT)
 
     if response.status_code == 200:
         resp: dict[str, Any] = response.json()

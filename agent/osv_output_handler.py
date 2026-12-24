@@ -5,14 +5,15 @@ import json
 import logging
 import pathlib
 import re
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import Any, Protocol
 
+import cvss
 import semver
 from ostorlab.agent.kb import kb
 from ostorlab.agent.mixins import agent_report_vulnerability_mixin
 
-from agent import cve_service_api
+from agent import alpine_release, cve_service_api, distribution_version
 
 CVE_MITRE_URL = "https://cve.mitre.org/cgi-bin/cvename.cgi?name="
 RISK_RATING_MAPPING = {
@@ -34,6 +35,7 @@ RISK_PRIORITY_LEVELS = {
 }
 
 MAX_SHOWN_CVES = 10
+MAX_NVD_LOOKUPS_PER_LIBRARY = 20
 
 logger = logging.getLogger(__name__)
 
@@ -155,9 +157,7 @@ def parse_vulnerabilities_osv_binary(
         highest_risk_cvss_v3_vector = ""
 
         for vulnerability in vulnerabilities:
-            filtered_cves = [
-                alias for alias in vulnerability.get("aliases", []) if "CVE" in alias
-            ]
+            filtered_cves = _extract_cves(vulnerability)
             severity = vulnerability.get("database_specific", {}).get("severity")
             risk = _vuln_risk_rating(risk=severity, cves=filtered_cves, api_key=api_key)
             vulnerability_fixed_versions, has_unfixed_interval = _get_fixed_versions(
@@ -239,7 +239,7 @@ def parse_vulnerabilities_osv_api(
     package_version: str,
     api_key: str | None = None,
     whitelisted_ecosystems: list[str] | None = None,
-    ecosystem: str | None = None,
+    ecosystems: list[str] | None = None,
 ) -> list[VulnData]:
     """Parse the OSV API response to extract vulnerabilities.
 
@@ -249,7 +249,7 @@ def parse_vulnerabilities_osv_api(
         package_version: The package version.
         api_key: The NVD API key.
         whitelisted_ecosystems: The ecosystems to keep advisories for.
-        ecosystem: The ecosystem the query was scoped to, when it was.
+        ecosystems: The ecosystems the queries were scoped to, when they were.
 
     Returns:
         Parsed output.
@@ -268,31 +268,48 @@ def parse_vulnerabilities_osv_api(
     whitlisted_vulnerabilities = _whitelist_vulnz_from_ecosystems(
         vulnerabilities, whitelisted_ecosystems
     )
-    for vulnerability in whitlisted_vulnerabilities:
+    if ecosystems is None and _is_alpine_only(whitelisted_ecosystems) is False:
+        whitlisted_vulnerabilities = [
+            vulnerability
+            for vulnerability in whitlisted_vulnerabilities
+            if _is_fixed_upstream(
+                vulnerability, package_name, package_version, whitelisted_ecosystems
+            )
+            is False
+        ]
+    cve_risks = _get_cve_risks(whitlisted_vulnerabilities, api_key)
+    detailed_first = sorted(
+        whitlisted_vulnerabilities, key=lambda record: record.get("details", "") == ""
+    )
+    for vulnerability in detailed_first:
         vulnerability_fixed_versions, has_unfixed_interval = _get_fixed_versions(
             vulnerability.get("affected"),
             package_name,
             package_version=package_version,
-            ecosystem=ecosystem,
+            ecosystems=ecosystems,
             whitelisted_ecosystems=whitelisted_ecosystems,
         )
         fixed_versions.extend(vulnerability_fixed_versions)
         has_unfixed_covering_interval = (
             has_unfixed_covering_interval or has_unfixed_interval
         )
-        filtered_cves = [
-            alias for alias in vulnerability.get("aliases", []) if "CVE" in alias
-        ]
+        filtered_cves = _extract_cves(vulnerability)
 
-        if len(filtered_cves) > 0:
-            for cve in filtered_cves:
+        new_cves = [cve for cve in filtered_cves if cve not in cves_list]
+        advisory_id = vulnerability.get("id", "")
+        details = vulnerability.get("details", "")
+        if len(new_cves) > 0:
+            for cve in new_cves:
                 description += f"- [{cve}]({CVE_MITRE_URL}{cve}) : "
-        else:
-            description += f"- {vulnerability.get('id')} : "
-        description += f"{vulnerability.get('details')}\n"
+            description += f"{details}\n"
+        elif len(filtered_cves) == 0 and (advisory_id != "" or details != ""):
+            description += f"- {advisory_id} : {details}\n"
 
-        severity = vulnerability.get("database_specific", {}).get("severity")
-        risk = _vuln_risk_rating(risk=severity, cves=filtered_cves, api_key=api_key)
+        risk = _get_record_risk(vulnerability)
+        if risk is None:
+            risk = calculate_risk_rating(
+                [cve_risks[cve] for cve in filtered_cves if cve in cve_risks]
+            )
         # Keep the summary and the cvss_v3_vector of the vulnerability with the highest risk rating
         old_risk = RISK_PRIORITY_LEVELS.get(
             highest_risk_vuln_info.get("risk", "POTENTIALLY").upper()
@@ -305,7 +322,7 @@ def parse_vulnerabilities_osv_api(
             )
             highest_risk_vuln_info["summary"] = vulnerability.get("summary", "")
 
-        cves_list.extend(filtered_cves)
+        cves_list.extend(new_cves)
         risks_list.append(risk)
         references.extend(vulnerability.get("references", {}))
 
@@ -314,7 +331,10 @@ def parse_vulnerabilities_osv_api(
         # version: no endpoint can be recommended for this package.
         fixed_version = ""
     else:
-        fixed_version = _get_highest_fixed_version(fixed_versions, package_name)
+        if _is_alpine_only(whitelisted_ecosystems) is True:
+            fixed_version = _get_highest_apk_version(fixed_versions, package_name)
+        else:
+            fixed_version = _get_highest_fixed_version(fixed_versions, package_name)
     return [
         VulnData(
             package_name=package_name,
@@ -330,13 +350,38 @@ def parse_vulnerabilities_osv_api(
     ]
 
 
+def _extract_cves(vulnerability: dict[str, Any]) -> list[str]:
+    """Return the CVE identifiers of a record, read from its aliases and its upstream list.
+
+    Distribution records carry their CVE in `upstream` rather than in `aliases`.
+    Identifiers are returned in order of appearance, without duplicates.
+    """
+    cves: list[str] = []
+    for field in ("aliases", "upstream"):
+        for identifier in vulnerability.get(field) or []:
+            if identifier.startswith("CVE-") is True and identifier not in cves:
+                cves.append(identifier)
+    return cves
+
+
+def _is_ecosystem_accepted(ecosystem: str | None, accepted: list[str]) -> bool:
+    """Whether an affected entry's ecosystem is one of the accepted ecosystems.
+
+    The comparison is on the name before the first `:`, so a versioned
+    ecosystem such as `Debian:10` or `Alpine:v3.19` matches `Debian` or `Alpine`.
+    """
+    if ecosystem is None:
+        return False
+    return ecosystem.split(":", 1)[0] in accepted or ecosystem in accepted
+
+
 def _whitelist_vulnz_from_ecosystems(
     vulnerabilities: list[dict[str, Any]],
     whitelisted_ecosystems: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """Keep the records that have an affected entry in one of the whitelisted ecosystems."""
     if whitelisted_ecosystems is None or len(whitelisted_ecosystems) == 0:
         return vulnerabilities
-    whitelisted_ecosystem_set = set(whitelisted_ecosystems)
     whitelisted = []
     for vuln in vulnerabilities:
         affected_data = vuln.get("affected", [])
@@ -347,10 +392,136 @@ def _whitelist_vulnz_from_ecosystems(
         # another ecosystem).
         for affected in affected_data:
             ecosystem = (affected.get("package") or {}).get("ecosystem")
-            if ecosystem in whitelisted_ecosystem_set:
+            if _is_ecosystem_accepted(ecosystem, whitelisted_ecosystems) is True:
                 whitelisted.append(vuln)
                 break
     return whitelisted
+
+
+def _parse_release_number(ecosystem: str) -> tuple[int, ...]:
+    """The number of a distribution release (`Debian:12`, `Alpine:v3.20`), empty when it names none."""
+    return tuple(int(number) for number in re.findall(r"\d+", ecosystem))
+
+
+def _is_fixed_upstream(
+    vulnerability: dict[str, Any],
+    package_name: str,
+    package_version: str,
+    accepted_ecosystems: list[str] | None,
+) -> bool:
+    """Whether the detected upstream version comes after the fix every distribution release of the record packages.
+
+    OSV compares the detected version with the distribution one as a whole, so an epoch (`1:1.1.4-10`) ranks a fix
+    above any upstream version. Here only the upstream releases are compared. The same upstream release does not count
+    as fixed, because the distribution revision may carry the patch.
+
+    A release that has no fix only counts when no newer release has one: an old release stays unpatched long after the
+    library is fixed.
+    """
+    version_key = distribution_version.parse_upstream(package_version)
+    if version_key is None:
+        return False
+    fixes: list[tuple[tuple[int, ...], str]] = []
+    unfixed_releases: list[tuple[int, ...]] = []
+    for affected in vulnerability.get("affected") or []:
+        package = affected.get("package") or {}
+        entry_ecosystem = package.get("ecosystem")
+        if (package.get("name") or "").lower() != package_name.lower():
+            continue
+        if (
+            accepted_ecosystems is not None
+            and len(accepted_ecosystems) > 0
+            and _is_ecosystem_accepted(entry_ecosystem, accepted_ecosystems) is False
+        ):
+            continue
+        if (
+            entry_ecosystem is None
+            or _is_distribution_ecosystem(entry_ecosystem) is False
+        ):
+            return False
+        release = _parse_release_number(entry_ecosystem)
+        limits = [
+            str(event.get("fixed", event.get("last_affected")))
+            for ranges_data in affected.get("ranges", [])
+            if ranges_data.get("type") != "GIT"
+            for event in ranges_data.get("events", [])
+            if "fixed" in event or "last_affected" in event
+        ]
+        if len(limits) == 0:
+            unfixed_releases.append(release)
+        fixes.extend((release, limit) for limit in limits)
+    if len(fixes) == 0:
+        return False
+    newest_fixed_release = max(release for release, _ in fixes)
+    if any(release >= newest_fixed_release for release in unfixed_releases) is True:
+        return False
+    for _, limit in fixes:
+        limit_key = distribution_version.parse_packaged(limit)
+        if limit_key is None or version_key <= limit_key:
+            return False
+    return True
+
+
+def _get_record_risk(vulnerability: dict[str, Any]) -> str | None:
+    """The risk rating an OSV record carries, None when it has no severity.
+
+    The rating of the advisory database comes first, then the CVSS v3 vector, then the CVSS v4 one.
+    """
+    rating: str | None = vulnerability.get("database_specific", {}).get("severity")
+    if rating == "MODERATE":
+        return "MEDIUM"
+    if rating is not None:
+        return rating
+    vectors = {
+        severity.get("type"): severity.get("score", "")
+        for severity in vulnerability.get("severity") or []
+    }
+    try:
+        if "CVSS_V3" in vectors:
+            return _convert_cvss_severity(
+                cvss.CVSS3(vectors["CVSS_V3"]).severities()[0]
+            )
+        if "CVSS_V4" in vectors:
+            return _convert_cvss_severity(cvss.CVSS4(vectors["CVSS_V4"]).severity)
+    except cvss.CVSSError as e:
+        logger.warning("Ignoring the CVSS vector of %s: %s", vulnerability.get("id"), e)
+    return None
+
+
+def _convert_cvss_severity(severity: str) -> str:
+    """The risk rating of a CVSS severity name."""
+    if severity == "None":
+        return "POTENTIALLY"
+    return severity.upper()
+
+
+def _get_cve_risks(
+    vulnerabilities: list[dict[str, Any]], api_key: str | None = None
+) -> dict[str, str]:
+    """The risk rating of the CVEs of a library.
+
+    A CVE takes the rating of a record that names it. The NVD is asked only for the CVEs no record rates, up to
+    `MAX_NVD_LOOKUPS_PER_LIBRARY` of them, and the others are left out.
+    """
+    risks: dict[str, str] = {}
+    unrated: list[str] = []
+    for vulnerability in vulnerabilities:
+        record_risk = _get_record_risk(vulnerability)
+        for cve in _extract_cves(vulnerability):
+            if record_risk is not None:
+                risks.setdefault(cve, record_risk)
+            elif cve not in unrated:
+                unrated.append(cve)
+    missing = [cve for cve in unrated if cve not in risks]
+    if len(missing) > MAX_NVD_LOOKUPS_PER_LIBRARY:
+        logger.warning(
+            "Asking the NVD for %d of the %d CVEs without a severity.",
+            MAX_NVD_LOOKUPS_PER_LIBRARY,
+            len(missing),
+        )
+    for cve in missing[:MAX_NVD_LOOKUPS_PER_LIBRARY]:
+        risks[cve] = cve_service_api.get_cve_data_from_api(cve, api_key).risk
+    return risks
 
 
 def _aggregate_cves(cve_ids: list[str], api_key: str | None = None) -> str:
@@ -463,10 +634,39 @@ def _is_distribution_ecosystem(ecosystem: str | None) -> bool:
     return namespace in _DISTRIBUTION_ECOSYSTEMS
 
 
+class VersionKey(Protocol):
+    """A parsed version that orders against another of the same scheme."""
+
+    def __lt__(self, other: Any, /) -> bool:
+        """Whether this version comes before the other."""
+
+    def __gt__(self, other: Any, /) -> bool:
+        """Whether this version comes after the other."""
+
+    def __ge__(self, other: Any, /) -> bool:
+        """Whether this version is the other or comes after it."""
+
+
+VersionParser = Callable[[str], VersionKey | None]
+
+
+def _is_alpine_only(whitelisted_ecosystems: list[str] | None) -> bool:
+    """Whether the kept advisories are Alpine ones alone, whose versions follow the apk ordering."""
+    return whitelisted_ecosystems == ["Alpine"]
+
+
+def _select_version_parser(whitelisted_ecosystems: list[str] | None) -> VersionParser:
+    """The version parser of the queried ecosystem: apk ordering for Alpine alone, semver otherwise."""
+    if _is_alpine_only(whitelisted_ecosystems) is True:
+        return alpine_release.parse_version
+    return _parse_version_key
+
+
 def _covers_version(
     introduced: str | None,
     limit: str | None,
-    version_key: semver.Version | None,
+    version_key: VersionKey | None,
+    parse_version: VersionParser,
     limit_inclusive: bool = False,
 ) -> bool:
     """Whether the interval ``[introduced, limit]`` covers the detected version.
@@ -480,11 +680,11 @@ def _covers_version(
     if version_key is None:
         return True
     if introduced is not None and introduced not in ("", "0"):
-        introduced_key = _parse_version_key(introduced)
+        introduced_key = parse_version(introduced)
         if introduced_key is not None and version_key < introduced_key:
             return False
     if limit is not None:
-        limit_key = _parse_version_key(limit)
+        limit_key = parse_version(limit)
         if limit_key is not None:
             if limit_inclusive:
                 if version_key > limit_key:
@@ -498,7 +698,7 @@ def _get_fixed_versions(
     affected_data: list[dict[str, Any]] | None,
     package_name: str | None,
     package_version: str | None = None,
-    ecosystem: str | None = None,
+    ecosystems: list[str] | None = None,
     whitelisted_ecosystems: list[str] | None = None,
 ) -> tuple[list[str], bool]:
     """Collect the fixed-version endpoints of the affected intervals that
@@ -517,19 +717,20 @@ def _get_fixed_versions(
 
     Only the entries whose package name matches the queried package
     (case-insensitive; an entry without a package is treated as the queried
-    package) and whose ecosystem matches, when one is given, are considered.
-    For an **unscoped** query (neither ``ecosystem`` nor
-    ``whitelisted_ecosystems``), distribution-namespace entries
+    package) and whose ecosystem matches one of those given, if any, are considered.
+    For a query that names no distribution (no ``ecosystems``, and a whitelist
+    that is not Alpine alone, such as the native libraries one),
+    distribution-namespace entries
     (``Debian:11``, ``AlmaLinux:8``, ... — see
     ``_is_distribution_ecosystem``) are skipped before collecting endpoints:
     a distro's fixed version is expressed in the distribution's own version
     scheme, is not actionable for an upstream consumer, and — when it happens
     to parse as semver (``3.5.1+dfsg-1`` parses as build metadata,
     ``3.4.6-6.el8`` as a pre-release) — can outrank the real ecosystem
-    endpoint. Distro endpoints therefore never enter the recommendation
-    through a query that did not target them; the semver aggregate's
-    parse-drop remains as the net for anything whitelisted on purpose (the
-    native-library pipeline whitelists distro ecosystems).
+    endpoint. A distro revision can also carry a backported patch: the
+    ``libssh2`` fix ``1.11.1-r4`` patches an upstream ``1.11.1`` that is
+    still vulnerable. The records of whitelisted distributions are reported,
+    without their endpoints entering the recommendation.
     Within the kept entries, every interval that covers the detected version
     contributes its ``fixed`` endpoint; the aggregate recommendation then
     takes the maximum, which names the branch the user can stay on.
@@ -544,10 +745,13 @@ def _get_fixed_versions(
     """
     if affected_data is None:
         return [], False
+    parse_version = _select_version_parser(whitelisted_ecosystems)
     version_key = (
-        _parse_version_key(package_version) if package_version is not None else None
+        parse_version(package_version) if package_version is not None else None
     )
-    unscoped_query = ecosystem is None and not whitelisted_ecosystems
+    has_no_distribution = (
+        ecosystems is None and _is_alpine_only(whitelisted_ecosystems) is False
+    )
     fixed_versions: list[str] = []
     has_unfixed_covering_interval = False
     for affected in affected_data:
@@ -561,12 +765,15 @@ def _get_fixed_versions(
             continue
         entry_ecosystem = package.get("ecosystem")
         if (
-            ecosystem is not None
+            ecosystems is not None
             and entry_ecosystem is not None
-            and entry_ecosystem != ecosystem
+            and _is_ecosystem_accepted(entry_ecosystem, ecosystems) is False
         ):
             continue
-        if unscoped_query and _is_distribution_ecosystem(entry_ecosystem):
+        if (
+            has_no_distribution is True
+            and _is_distribution_ecosystem(entry_ecosystem) is True
+        ):
             continue
         for ranges_data in affected.get("ranges", []):
             if ranges_data.get("type") == "GIT":
@@ -578,17 +785,22 @@ def _get_fixed_versions(
                     continue
                 if "fixed" in event:
                     fixed_version = str(event["fixed"])
-                    if _covers_version(introduced, fixed_version, version_key):
+                    covered = _covers_version(
+                        introduced, fixed_version, version_key, parse_version
+                    )
+                    if covered is True:
                         fixed_versions.append(fixed_version)
                     introduced = None
                     continue
                 if "last_affected" in event:
-                    if _covers_version(
+                    covered = _covers_version(
                         introduced,
                         str(event["last_affected"]),
                         version_key,
+                        parse_version,
                         limit_inclusive=True,
-                    ):
+                    )
+                    if covered is True:
                         # The affected interval ends at this version with no
                         # named safe point: no fixed version can cover the
                         # detected installation.
@@ -627,6 +839,28 @@ def _get_highest_fixed_version(
 
     highest = max(parsed_versions)
     return f"{highest.major}.{highest.minor}.{highest.patch}"
+
+
+def _get_highest_apk_version(
+    fixed_versions: list[str], package_name: str | None
+) -> str:
+    """Return the highest valid apk fixed version, `-rN` revision included."""
+    parsed_versions: list[tuple[alpine_release.VersionKey, str]] = []
+    for fixed_version in fixed_versions:
+        version_key = alpine_release.parse_version(fixed_version)
+        if version_key is None:
+            logger.warning(
+                "Ignoring invalid fixed version `%s` for %s package.",
+                fixed_version,
+                package_name,
+            )
+            continue
+        parsed_versions.append((version_key, fixed_version))
+
+    if len(parsed_versions) == 0:
+        return ""
+
+    return max(parsed_versions)[1]
 
 
 def _get_cvss_v3_vector(severity_data: list[dict[str, str]]) -> str:

@@ -480,10 +480,50 @@ def testParseVulnerabilitiesOsvApi_whenEcosystemGiven_ignoresOtherEcosystemEntri
         output,
         package_name="jquery",
         package_version="2.2.0",
-        ecosystem="npm",
+        ecosystems=["npm"],
     )
 
     assert parsed[0].fixed_version == "3.0.0"
+
+
+def testParseVulnerabilitiesOsvApi_whenEcosystemIsVersioned_keepsTheFixOfTheQueriedDistroOnly(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A `Debian` query takes the fix of the `Debian:10` entry and skips the entry of another distribution."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    record = {
+        "id": "DEBIAN-CVE-2023-23916",
+        "upstream": ["CVE-2023-23916"],
+        "affected": [
+            {
+                "package": {"name": "curl", "ecosystem": ecosystem},
+                "ranges": [
+                    {
+                        "type": "ECOSYSTEM",
+                        "events": [{"introduced": "0"}, {"fixed": fixed}],
+                    }
+                ],
+            }
+            for ecosystem, fixed in (
+                ("Debian:10", "7.64.0-4+deb10u5"),
+                ("Alpine:v3.10", "7.66.0-r0"),
+            )
+        ],
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output={"vulns": [record]},
+        package_name="curl",
+        package_version="7.63.0",
+        ecosystems=["Debian"],
+    )
+
+    assert parsed[0].fixed_version == "7.64.0"
 
 
 def testWhitelistVulnz_whenMatchIsNotTheFirstAffectedEntry_keepsVuln() -> None:
@@ -639,8 +679,7 @@ def testGetHighestFixedVersion_whenEndpointCarriesDistroSuffix_emitsCanonicalSem
 ):
     """The aggregate emits the parsed version's major.minor.patch, never the
     raw string — the safety net for an endpoint that enters the collection
-    through a whitelist that deliberately includes a distribution ecosystem
-    (the native-library pipeline). ``3.5.1+dfsg-1`` must be recommended as
+    through a query scoped to a distribution. ``3.5.1+dfsg-1`` must be recommended as
     ``3.5.1``, not verbatim."""
     assert (
         osv_output_handler._get_highest_fixed_version(
@@ -650,33 +689,68 @@ def testGetHighestFixedVersion_whenEndpointCarriesDistroSuffix_emitsCanonicalSem
     )
 
 
-def testGetFixedVersions_whenWhitelistCoversDistroEcosystem_keepsEntry() -> None:
-    """The distribution skip applies only to unscoped queries: a query whose
-    whitelist deliberately includes a distribution ecosystem (the
-    native-library pipeline whitelists Alpine/Debian) still collects those
-    entries' endpoints — the semver aggregate and the normalized emission,
-    not the entry-level skip, are what keep the recommendation clean."""
-    affected = [
-        {
-            "package": {"ecosystem": "Debian", "name": "jquery"},
-            "ranges": [
-                {
-                    "type": "ECOSYSTEM",
-                    "events": [{"introduced": "0"}, {"fixed": "3.5.1+dfsg-1"}],
-                }
-            ],
-        }
-    ]
+@pytest.mark.parametrize(
+    ("package_name", "installed", "cve", "distribution_fixes"),
+    [
+        (
+            "libssh2",
+            "1.11.0",
+            "CVE-2025-15661",
+            [("Alpine:v3.22", "1.11.1-r3"), ("Alpine:v3.25", "1.11.1-r4")],
+        ),
+        (
+            "libwebp",
+            "1.3.0",
+            "CVE-2023-4863",
+            [("Alpine:v3.17", "1.2.4-r3"), ("Alpine:v3.25", "1.3.1-r1")],
+        ),
+    ],
+)
+def testParseVulnerabilitiesOsvApi_whenNativeLibraryFixIsADistributionRevision_recommendsNoVersion(
+    mocker: plugin.MockerFixture,
+    package_name: str,
+    installed: str,
+    cve: str,
+    distribution_fixes: list[tuple[str, str]],
+) -> None:
+    """The Alpine revisions patch upstream releases that are still vulnerable: the CVE is reported and no fixed
+    version is named."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {
+                "id": f"ALPINE-{cve}",
+                "upstream": [cve],
+                "affected": [
+                    {
+                        "package": {"name": package_name, "ecosystem": ecosystem},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [{"introduced": "0"}, {"fixed": fixed}],
+                            }
+                        ],
+                    }
+                    for ecosystem, fixed in distribution_fixes
+                ],
+            }
+        ]
+    }
 
-    endpoints, _ = osv_output_handler._get_fixed_versions(
-        affected,
-        "jquery",
-        package_version="2.2.0",
-        whitelisted_ecosystems=["Debian"],
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name=package_name,
+        package_version=installed,
+        whitelisted_ecosystems=["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
     )
 
-    assert endpoints == ["3.5.1+dfsg-1"]
-    assert osv_output_handler._get_highest_fixed_version(endpoints, "jquery") == "3.5.1"
+    assert parsed[0].cves == [cve]
+    assert parsed[0].fixed_version == ""
 
 
 @pytest.mark.parametrize(
@@ -730,3 +804,487 @@ def testIsDistributionEcosystem_whenPackageManagerOrProjectNamespace_returnsFals
     distribution package namespaces and keep contributing to unscoped
     queries."""
     assert osv_output_handler._is_distribution_ecosystem(ecosystem) is False
+
+
+def testParseVulnerabilitiesOsvApi_whenEcosystemsAreVersioned_keepsDistroRecords(
+    mocker: plugin.MockerFixture,
+    osvapi_busybox_unscoped: dict[str, Any],
+) -> None:
+    """Records of `Debian:12` or `Alpine:v3.19` match the `Debian` and `Alpine` whitelist."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=osvapi_busybox_unscoped,
+        package_name="busybox",
+        package_version="1.30.0",
+        whitelisted_ecosystems=["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"],
+    )
+
+    assert len(parsed) == 1
+    assert parsed[0].cves == ["CVE-2019-5747"]
+
+
+def testParseVulnerabilitiesOsvApi_whenEcosystemIsNotWhitelisted_dropsRecords(
+    mocker: plugin.MockerFixture,
+    osvapi_busybox_unscoped: dict[str, Any],
+) -> None:
+    """A versioned ecosystem outside the whitelist is still dropped."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=osvapi_busybox_unscoped,
+        package_name="busybox",
+        package_version="1.30.0",
+        whitelisted_ecosystems=["npm"],
+    )
+
+    assert parsed[0].cves == []
+    assert list(osv_output_handler.construct_vuln(parsed)) == []
+
+
+def testParseVulnerabilitiesOsvApi_whenCveIsInUpstream_extractsIt(
+    mocker: plugin.MockerFixture,
+    osvapi_curl_debian10: dict[str, Any],
+) -> None:
+    """Distro records carry their CVEs in `upstream`, with an empty `aliases`."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=osvapi_curl_debian10,
+        package_name="curl",
+        package_version="7.64.0",
+        ecosystems=["Debian"],
+    )
+
+    assert parsed[0].cves == ["CVE-2023-23916"]
+
+
+def testConstructVuln_whenCveComesFromUpstream_emitsVulnerability(
+    mocker: plugin.MockerFixture,
+    osvapi_putty_unscoped: dict[str, Any],
+) -> None:
+    """A record whose CVE is only in `upstream` is no longer skipped."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=osvapi_putty_unscoped,
+        package_name="putty",
+        package_version="0.80.0",
+        whitelisted_ecosystems=["Alpine", "Debian"],
+    )
+
+    vulnerabilities = list(osv_output_handler.construct_vuln(parsed))
+
+    assert len(vulnerabilities) == 1
+    assert "CVE-2024-31497" in vulnerabilities[0].entry.title
+
+
+def testParseVulnerabilitiesOsvBinary_whenCveIsInUpstream_extractsIt(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The binary parser reads `upstream` as well as `aliases`."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="LOW", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "package": {"name": "example", "version": "1.0.0"},
+        "vulnerabilities": [
+            {"id": "DEBIAN-CVE-2026-1", "upstream": ["CVE-2026-1"], "aliases": []}
+        ],
+    }
+
+    vulnerability = osv_output_handler.parse_vulnerabilities_osv_binary(output)[0]
+
+    assert vulnerability.cves == ["CVE-2026-1"]
+
+
+def testParseVulnerabilitiesOsvBinary_whenUpstreamHasDistroPrefixedIds_keepsOnlyCveIds(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Identifiers such as `UBUNTU-CVE-...` name a distro record, not a CVE, and are left out."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="LOW", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "package": {"name": "example", "version": "1.0.0"},
+        "vulnerabilities": [
+            {
+                "id": "UBUNTU-CVE-2026-1",
+                "upstream": ["UBUNTU-CVE-2026-1", "CVE-2026-1"],
+                "aliases": [],
+            }
+        ],
+    }
+
+    vulnerability = osv_output_handler.parse_vulnerabilities_osv_binary(output)[0]
+
+    assert vulnerability.cves == ["CVE-2026-1"]
+
+
+def testParseVulnerabilitiesOsvApi_whenRecordsRepeatACve_listsItOnce(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Several distro records of one upstream CVE produce a single CVE entry."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    affected = [
+        {
+            "package": {"name": "curl", "ecosystem": "Debian:10"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+        }
+    ]
+    output = {
+        "vulns": [
+            {
+                "id": f"{prefix}-CVE-2021-22898",
+                "upstream": ["CVE-2021-22898"],
+                "details": f"{prefix} advisory",
+                "affected": affected,
+            }
+            for prefix in ("DEBIAN", "UBUNTU", "MAGEIA")
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name="curl",
+        package_version="7.64.0",
+        whitelisted_ecosystems=["Debian"],
+    )
+
+    assert parsed[0].cves == ["CVE-2021-22898"]
+    assert parsed[0].description == (
+        "- [CVE-2021-22898](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2021-22898) : "
+        "DEBIAN advisory\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "installed,fixed_versions,expected",
+    [
+        ("8.14.1-r1", ["8.14.1-r2"], "8.14.1-r2"),
+        ("8.14.1-r1", ["8.14.1-r10", "8.14.1-r9"], "8.14.1-r10"),
+        ("8.14.1-r10", ["8.14.1-r9"], ""),
+        ("2.42_rc1-r0", ["2.42-r1", "2.42_alpha2-r0"], "2.42-r1"),
+    ],
+)
+def testParseVulnerabilitiesOsvApi_whenAlpinePackage_recommendsTheApkRevision(
+    mocker: plugin.MockerFixture,
+    installed: str,
+    fixed_versions: list[str],
+    expected: str,
+) -> None:
+    """Alpine fixed versions keep their revision and follow apk ordering."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {
+                "id": f"ALPINE-CVE-2025-{index}",
+                "upstream": [f"CVE-2025-{index}"],
+                "affected": [
+                    {
+                        "package": {"name": "curl", "ecosystem": "Alpine:v3.20"},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [{"introduced": "0"}, {"fixed": fixed}],
+                            }
+                        ],
+                    }
+                ],
+            }
+            for index, fixed in enumerate(fixed_versions)
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name="curl",
+        package_version=installed,
+        whitelisted_ecosystems=["Alpine"],
+    )
+
+    assert parsed[0].fixed_version == expected
+
+
+def testParseVulnerabilitiesOsvApi_whenRecordsLackDetails_keepsTheAvailableText(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A record without details neither prints `None` nor hides the text of another record of its CVE."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {"id": "DLA-1", "upstream": ["CVE-2026-1"]},
+            {"id": "DEBIAN-CVE-2026-1", "upstream": ["CVE-2026-1"], "details": "Text"},
+            {"id": "DLA-2", "upstream": ["CVE-2026-2"]},
+            {},
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output, package_name="curl", package_version="7.64.0"
+    )
+
+    assert parsed[0].description == (
+        "- [CVE-2026-1](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-1) : Text\n"
+        "- [CVE-2026-2](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-2) : \n"
+    )
+
+
+NATIVE_LIBRARY_ECOSYSTEMS = ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"]
+
+
+def _build_distribution_record(
+    cve: str,
+    package_name: str,
+    fixes: dict[str, str | None],
+    severity: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """An OSV record of a CVE with the fixed version of each distribution release, None when it has none."""
+    affected = []
+    for ecosystem, fixed in fixes.items():
+        events = [{"introduced": "0"}]
+        if fixed is not None:
+            events.append({"fixed": fixed})
+        affected.append(
+            {
+                "package": {"name": package_name, "ecosystem": ecosystem},
+                "ranges": [{"type": "ECOSYSTEM", "events": events}],
+            }
+        )
+    return {
+        "id": f"DEBIAN-{cve}",
+        "upstream": [cve],
+        "affected": affected,
+        "severity": severity or [],
+    }
+
+
+@pytest.mark.parametrize(
+    "package_name,installed,fixes,expected",
+    [
+        ("zlib", "1.3.2", {"Debian:12": "1:1.1.4-10", "Debian:14": "1:1.1.4-10"}, []),
+        ("zlib", "1.3.2", {"Debian:14": "1:1.3.dfsg+really1.3.1-1+deb13u1"}, []),
+        ("zlib", "1.3.2", {"Debian:12": None, "Debian:13": "1:1.3.dfsg-2"}, []),
+        ("openssl", "1.1.1w", {"Debian:11": "1.1.1n-0+deb11u5"}, []),
+        ("zlib", "1.3.2", {"Debian:14": "1:1.3.dfsg+really1.3.2-4"}, ["CVE-2026-1"]),
+        ("zlib", "1.3.0", {"Debian:14": "1:1.3.dfsg-2"}, ["CVE-2026-1"]),
+        (
+            "zlib",
+            "1.2.13",
+            {"Debian:12": "1:1.2.11.dfsg-4", "Debian:14": "1:1.3.dfsg-2"},
+            ["CVE-2026-1"],
+        ),
+        (
+            "ffmpeg",
+            "8.0.1",
+            {"Debian:12": "7:5.1.6-0+deb12u1", "Debian:14": None},
+            ["CVE-2026-1"],
+        ),
+        ("ffmpeg", "8.0.1", {"Debian:14": None}, ["CVE-2026-1"]),
+        ("libssh2", "1.11.1", {"Alpine:v3.22": "1.11.1-r4"}, ["CVE-2026-1"]),
+        ("zlib", "1.3.2", {"Bitnami": "1.2.0"}, ["CVE-2026-1"]),
+    ],
+    ids=[
+        "epoch",
+        "really_suffix",
+        "old_release_left_unpatched",
+        "patch_letter",
+        "same_upstream_release",
+        "trailing_zero",
+        "newer_release_fixed_later",
+        "newest_release_unpatched",
+        "no_fix",
+        "alpine_patch_of_the_same_release",
+        "not_a_distribution",
+    ],
+)
+def testParseVulnerabilitiesOsvApi_whenDistributionFixIsOlderThanTheLibrary_dropsTheRecord(
+    mocker: plugin.MockerFixture,
+    package_name: str,
+    installed: str,
+    fixes: dict[str, str | None],
+    expected: list[str],
+) -> None:
+    """A record is dropped only when the library is a later upstream release than the distribution fix."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output={
+            "vulns": [_build_distribution_record("CVE-2026-1", package_name, fixes)]
+        },
+        package_name=package_name,
+        package_version=installed,
+        whitelisted_ecosystems=NATIVE_LIBRARY_ECOSYSTEMS,
+    )
+
+    assert parsed[0].cves == expected
+
+
+@pytest.mark.parametrize(
+    "severity,expected",
+    [
+        (
+            [
+                {
+                    "type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                }
+            ],
+            "CRITICAL",
+        ),
+        (
+            [
+                {
+                    "type": "CVSS_V4",
+                    "score": "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:P/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N",
+                },
+                {
+                    "type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+                },
+            ],
+            "HIGH",
+        ),
+        (
+            [
+                {
+                    "type": "CVSS_V4",
+                    "score": "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:P/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N",
+                }
+            ],
+            "MEDIUM",
+        ),
+        (
+            [
+                {
+                    "type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
+                }
+            ],
+            "POTENTIALLY",
+        ),
+    ],
+    ids=["v3", "v3_before_v4", "v4_only", "no_impact"],
+)
+def testParseVulnerabilitiesOsvApi_whenRecordHasACvssVector_ratesItWithoutTheNvd(
+    mocker: plugin.MockerFixture, severity: list[dict[str, str]], expected: str
+) -> None:
+    """The CVSS vector of a distribution record gives its risk, and also rates the other records of the CVE."""
+    lookup = mocker.patch("agent.cve_service_api.get_cve_data_from_api")
+    output = {
+        "vulns": [
+            _build_distribution_record("CVE-2026-1", "zlib", {"Debian:13": None}),
+            _build_distribution_record(
+                "CVE-2026-1", "zlib", {"Alpine:v3.24": "1.4-r0"}, severity
+            ),
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name="zlib",
+        package_version="1.3.2",
+        whitelisted_ecosystems=NATIVE_LIBRARY_ECOSYSTEMS,
+    )
+
+    assert parsed[0].risk == expected
+    assert lookup.call_count == 0
+
+
+def testParseVulnerabilitiesOsvApi_whenCvssVectorIsInvalid_asksTheNvd(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A vector that cannot be read counts as no severity."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    severity = [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N"}]
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output={
+            "vulns": [
+                _build_distribution_record(
+                    "CVE-2026-1", "zlib", {"Alpine:v3.24": "1.4-r0"}, severity
+                )
+            ]
+        },
+        package_name="zlib",
+        package_version="1.3.2",
+        whitelisted_ecosystems=NATIVE_LIBRARY_ECOSYSTEMS,
+    )
+
+    assert parsed[0].risk == "HIGH"
+
+
+def testParseVulnerabilitiesOsvApi_whenManyCvesHaveNoSeverity_capsTheNvdLookups(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A library with many unrated CVEs reports them all with a bounded number of NVD calls."""
+    lookup = mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="MEDIUM", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    records = [
+        _build_distribution_record(f"CVE-2026-{index}", "ffmpeg", {"Debian:14": None})
+        for index in range(100)
+    ]
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output={"vulns": records},
+        package_name="ffmpeg",
+        package_version="8.0.1",
+        whitelisted_ecosystems=NATIVE_LIBRARY_ECOSYSTEMS,
+    )
+
+    assert len(parsed[0].cves) == 100
+    assert parsed[0].risk == "MEDIUM"
+    assert lookup.call_count == osv_output_handler.MAX_NVD_LOOKUPS_PER_LIBRARY
