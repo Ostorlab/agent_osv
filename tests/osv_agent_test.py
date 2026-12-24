@@ -269,6 +269,62 @@ def testAgentOSV_whenAnalysisRunsWithNoFileName_shouldBruteForceTheName(
     assert len(agent_mock) == 1
 
 
+@pytest.mark.parametrize(
+    "content, path, file_name",
+    [
+        (
+            b'\xef\xbb\xbf{"bomFormat": "CycloneDX", "specVersion": "1.5"}',
+            "",
+            "bom.json",
+        ),
+        (b'{"spdxVersion": "SPDX-2.3", "packages": []}', "", "sbom.spdx.json"),
+        (b'{"bomFormat": "CycloneDX", "specVersion": "1.5"}', "bom.json", "bom.json"),
+        (
+            b'{"spdxVersion": "SPDX-2.3", "packages": []}',
+            "/uploads/inventory-export.json",
+            "sbom.spdx.json",
+        ),
+    ],
+)
+def testAgentOSV_whenFileIsSbom_scansItUnderTheNameOfItsFormat(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    fake_osv_output: str,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    content: bytes,
+    path: str,
+    file_name: str,
+) -> None:
+    """An SBOM is recognised from its content, with or without a file name: it is scanned once, under a name
+    OSV scanner accepts for its format and without a byte order mark."""
+    monkeypatch.chdir(tmp_path)
+    cve_data = cve_service_api.CVE(
+        risk="HIGH",
+        description="description",
+        fixed_version="2",
+        cvss_v3_vector=None,
+    )
+    subprocess_mock = mocker.patch(
+        "subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, fake_osv_output, None),
+    )
+    mocker.patch("agent.cve_service_api.get_cve_data_from_api", return_value=cve_data)
+    mocker.patch("agent.osv_output_handler.calculate_risk_rating", return_value="HIGH")
+
+    test_agent.process(
+        message.Message.from_data(
+            "v3.asset.file", data={"content": content, "path": path}
+        )
+    )
+
+    assert [call.args[0][-1] for call in subprocess_mock.call_args_list] == [file_name]
+    assert (tmp_path / file_name).read_bytes().startswith(b"{") is True
+    assert len(agent_mock) == 1
+
+
 def testAgentOSV_whenFileNameIsNotSupported_shouldNotScanNorEmit(
     test_agent: osv_agent.OSVAgent,
     agent_mock: list[message.Message],
