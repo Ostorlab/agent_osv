@@ -14,7 +14,7 @@ from ostorlab.agent.kb import kb
 from ostorlab.agent.mixins import agent_report_vulnerability_mixin
 from packaging import version as packaging_version
 
-from agent import alpine_release, cve_service_api, distribution_version
+from agent import alpine_release, cve_service_api, distribution_version, end_of_life
 
 CVE_MITRE_URL = "https://cve.mitre.org/cgi-bin/cvename.cgi?name="
 RISK_RATING_MAPPING = {
@@ -37,6 +37,8 @@ RISK_PRIORITY_LEVELS = {
 
 MAX_SHOWN_CVES = 10
 MAX_NVD_LOOKUPS_PER_LIBRARY = 20
+MAX_SHOWN_COMPONENTS = 20
+END_OF_LIFE_URL = "https://endoflife.date/"
 
 logger = logging.getLogger(__name__)
 
@@ -974,6 +976,66 @@ def construct_vuln(
                 if vuln.risk.upper() in RISK_RATINGS
                 else "POTENTIALLY"
             ],
+        )
+
+
+def build_end_of_life_vuln(
+    findings: list[end_of_life.Finding],
+) -> Iterator[Vulnerability]:
+    """Construct Vulnerabilities from the releases past their end of life.
+
+    Args:
+        findings: list of end-of-life findings, one per product release.
+
+    Yields:
+        Vulnerability entry.
+    """
+    for finding in findings:
+        software = f"{finding.product_label} {finding.release_name}"
+        title = f"End-of-life software: {software}"
+        if finding.eol is not None:
+            end_of_life_date = finding.eol.isoformat()
+            description = f"{software} reached end of life on {end_of_life_date}."
+        else:
+            end_of_life_date = "not published"
+            description = f"{software} has reached end of life."
+
+        recommendation = f"Upgrade {finding.product_label} to a supported release"
+        if len(finding.supported_release_names) > 0:
+            recommendation += f": {', '.join(finding.supported_release_names)}"
+        recommendation += "."
+
+        technical_detail = (
+            f"#### End-of-life software `{software}`:\n"
+            f"- **Release**: `{finding.release_name}`\n"
+            f"- **End of life**: `{end_of_life_date}`\n"
+            "- **Affected components**:\n"
+        )
+        for component in finding.components[:MAX_SHOWN_COMPONENTS]:
+            technical_detail += f"  - `{component}`\n"
+        hidden_count = len(finding.components) - MAX_SHOWN_COMPONENTS
+        if hidden_count > 0:
+            technical_detail += f"  - and {hidden_count} more\n"
+
+        reference = f"{END_OF_LIFE_URL}{finding.product_name}"
+        yield Vulnerability(
+            entry=kb.Entry(
+                title=title,
+                risk_rating="HIGH",
+                short_description=f"{software} no longer receives security updates.",
+                description=description,
+                references={reference: reference},
+                security_issue=True,
+                privacy_issue=False,
+                has_public_exploit=False,
+                targeted_by_malware=False,
+                targeted_by_ransomware=False,
+                targeted_by_nation_state=False,
+                recommendation=recommendation,
+            ),
+            dna=title,
+            technical_detail=technical_detail,
+            risk_rating=agent_report_vulnerability_mixin.RiskRating.HIGH,
         )
 
 
