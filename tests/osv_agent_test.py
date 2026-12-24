@@ -2865,3 +2865,155 @@ def testAgentOSV_whenPythonLibraryFingerprintMessage_queriesPyPIWithTheNormalise
         {"package_name": "flask-cors", "version": "3.0.0", "ecosystem": "PyPI"}
     ]
     assert len(agent_mock) == 0
+
+
+def _build_sbom_message(version: str) -> message.Message:
+    """A CycloneDX SBOM file message holding one Django component."""
+    content = json.dumps(
+        {
+            "bomFormat": "CycloneDX",
+            "components": [{"purl": f"pkg:pypi/django@{version}"}],
+        }
+    ).encode()
+    return message.Message.from_data(
+        "v3.asset.file", data={"content": content, "path": "bom.json"}
+    )
+
+
+def testAgentOSV_whenSbomHasEndOfLifeComponentAndNoCve_reportsEndOfLifeOnly(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    end_of_life_data: pathlib.Path,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An end-of-life component is reported when the CVE scan returns nothing."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch(
+        "subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, '{"results":[]}', None),
+    )
+
+    test_agent.process(_build_sbom_message("3.2.25"))
+
+    assert len(agent_mock) == 1
+    report = agent_mock[0].data
+    assert report["title"] == "End-of-life software: Django 3.2"
+    assert report["dna"] == "End-of-life software: Django 3.2"
+    assert report["risk_rating"] == "HIGH"
+    assert (
+        report["short_description"] == "Django 3.2 no longer receives security updates."
+    )
+    assert report["description"] == "Django 3.2 reached end of life on 2024-04-01."
+    assert (
+        report["recommendation"] == "Upgrade Django to a supported release: 6.0, 5.2."
+    )
+    assert report["references"] == [
+        {
+            "title": "https://endoflife.date/django",
+            "url": "https://endoflife.date/django",
+        }
+    ]
+    assert report["security_issue"] is True
+    assert report["privacy_issue"] is False
+    assert report["has_public_exploit"] is False
+    assert report["targeted_by_malware"] is False
+    assert report["targeted_by_ransomware"] is False
+    assert report["targeted_by_nation_state"] is False
+    assert report["technical_detail"] == (
+        "#### End-of-life software `Django 3.2`:\n"
+        "- **Release**: `3.2`\n"
+        "- **End of life**: `2024-04-01`\n"
+        "- **Affected components**:\n"
+        "  - `pkg:pypi/django@3.2.25`\n"
+    )
+
+
+def testAgentOSV_whenSbomHasCveAndEndOfLifeComponent_reportsBoth(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    end_of_life_data: pathlib.Path,
+    fake_osv_output: str,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CVE and end-of-life findings share their location."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch(
+        "subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, fake_osv_output, None),
+    )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH",
+            description="description",
+            fixed_version="2",
+            cvss_v3_vector=None,
+        ),
+    )
+    mocker.patch("agent.osv_output_handler.calculate_risk_rating", return_value="HIGH")
+
+    test_agent.process(_build_sbom_message("3.2.25"))
+
+    titles = [report.data["title"] for report in agent_mock]
+    assert len(titles) == 2
+    assert titles[0].startswith("Use of Outdated Vulnerable Component:") is True
+    assert titles[1] == "End-of-life software: Django 3.2"
+    assert agent_mock[0].data.get("vulnerability_location") == agent_mock[1].data.get(
+        "vulnerability_location"
+    )
+
+
+def testAgentOSV_whenSbomComponentIsSupported_reportsNothing(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    end_of_life_data: pathlib.Path,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A supported release is not reported."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch(
+        "subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, '{"results":[]}', None),
+    )
+
+    test_agent.process(_build_sbom_message("6.0.1"))
+
+    assert len(agent_mock) == 0
+
+
+def testAgentOSV_whenFileIsLockFile_doesNotReportEndOfLife(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    end_of_life_data: pathlib.Path,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file scanned as a lock file gets no end-of-life report."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch(
+        "subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, '{"results":[]}', None),
+    )
+    content = (
+        b'{"bomFormat": "CycloneDX", "components": [{"purl": "pkg:pypi/django@3.2"}]}'
+    )
+
+    test_agent.process(
+        message.Message.from_data(
+            "v3.asset.file",
+            data={"content": content, "path": "package-lock.json"},
+        )
+    )
+
+    assert len(agent_mock) == 0

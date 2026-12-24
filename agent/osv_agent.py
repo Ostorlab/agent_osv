@@ -1,6 +1,7 @@
 """OSV agent implementation"""
 
 import collections
+import datetime
 import json
 import logging
 import mimetypes
@@ -9,6 +10,7 @@ import pathlib
 import re
 import subprocess
 import typing
+from collections.abc import Iterable
 from urllib import parse
 
 import magic
@@ -24,7 +26,14 @@ from ostorlab.assets import repository_archive as repository_archive_asset
 from ostorlab.runtimes import definitions as runtime_definitions
 from rich import logging as rich_logging
 
-from agent import alpine_release, hotpatch, osv_output_handler, sbom, utils
+from agent import (
+    alpine_release,
+    end_of_life,
+    hotpatch,
+    osv_output_handler,
+    sbom,
+    utils,
+)
 from agent.api_manager import osv_service_api
 
 SUPPORTED_OSV_FILE_NAMES = [
@@ -723,7 +732,30 @@ class OSVAgent(
         vulnerability_location: vuln_mixin.VulnerabilityLocation | None,
         path: str | None = None,
     ) -> None:
-        vulnz = osv_output_handler.construct_vuln(output, path)
+        """Report the CVE findings of the scan output."""
+        self._report_vulnerabilities(
+            osv_output_handler.construct_vuln(output, path), vulnerability_location
+        )
+
+    def _emit_end_of_life(self, message: m.Message, content: bytes) -> None:
+        """Report the SBOM components whose release is past its end of life."""
+        findings = end_of_life.find_end_of_life(
+            sbom.extract_package_urls(content),
+            on=datetime.datetime.now(tz=datetime.UTC).date(),
+        )
+        if len(findings) == 0:
+            return
+        self._report_vulnerabilities(
+            osv_output_handler.build_end_of_life_vuln(findings),
+            _prepare_vulnerability_location(message),
+        )
+
+    def _report_vulnerabilities(
+        self,
+        vulnz: Iterable[osv_output_handler.Vulnerability],
+        vulnerability_location: vuln_mixin.VulnerabilityLocation | None,
+    ) -> None:
+        """Report the vulnerabilities at the location."""
         for vuln in vulnz:
             self.report_vulnerability(
                 entry=vuln.entry,
@@ -935,6 +967,7 @@ class OSVAgent(
                     )
             return
 
+        is_sbom = False
         matched_file_name = _matched_supported_file_name(path)
         if matched_file_name is not None:
             # The message carries a known dependency file name, scan only that format.
@@ -942,6 +975,7 @@ class OSVAgent(
         elif (sbom_file_name := sbom.detect_file_name(content)) is not None:
             candidate_file_names = [sbom_file_name]
             content = sbom.strip_byte_order_mark(content)
+            is_sbom = True
         elif path is None:
             # No file name to rely on, fall back to brute-forcing every format and let OSV
             # validate the content instead of guessing the format here.
@@ -967,6 +1001,9 @@ class OSVAgent(
                         vulnerability_location=vulnerability_location,
                     )
                     break
+
+        if is_sbom is True:
+            self._emit_end_of_life(message, content)
 
     def _process_fingerprint_library(self, message: m.Message) -> None:
         """Process a file or service library fingerprint."""

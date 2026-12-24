@@ -14,6 +14,8 @@ _OSV Scanner is an open-source vulnerability scanner, used to identify security 
 
 This repository is an implementation of [Ostorlab Agent](https://pypi.org/project/ostorlab/) for the [OSV Scanner](https://github.com/google/osv-scanner) by Google.
 
+For SBOM files (CycloneDX and SPDX), the agent also reports the components whose release is past its end of life, from [endoflife.date](https://endoflife.date) data shipped with the agent. Refresh that data with `python -m agent.end_of_life.update`.
+
 ## Getting Started
 To perform your first scan, simply run the following command:
 ```shell

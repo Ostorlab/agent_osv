@@ -10,13 +10,15 @@ from typing import Any
 
 import pytest
 import requests
+import requests_mock as rq_mock
 from ostorlab.agent import definitions as agent_definitions
 from ostorlab.agent.message import message
 from ostorlab.runtimes import definitions as runtime_definitions
 from ostorlab.utils import definitions as utils_definitions
 from pytest_mock import plugin
 
-from agent import alpine_release, cve_service_api, osv_agent
+from agent import alpine_release, cve_service_api, end_of_life, osv_agent
+from agent.end_of_life import update
 
 SVG_CONTENT = b"""<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <circle cx="50" cy="50" r="40" stroke="black" stroke-width="3" fill="red" />
@@ -608,3 +610,112 @@ def alpine_curl_indexes(mocker: plugin.MockerFixture) -> None:
 def clear_alpine_release_indexes() -> None:
     """Start every test without cached Alpine indexes."""
     alpine_release._RELEASE_INDEXES.clear()
+
+
+def _make_eol_release(
+    name: str, release_date: str, eol: str | None, ended: bool
+) -> dict[str, Any]:
+    """One release as the endoflife.date API returns it."""
+    return {"name": name, "releaseDate": release_date, "eolFrom": eol, "isEol": ended}
+
+
+def _make_eol_product(
+    name: str,
+    label: str,
+    package_urls: list[str],
+    releases: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """One product as the endoflife.date API returns it."""
+    return {
+        "name": name,
+        "label": label,
+        "identifiers": [{"type": "purl", "id": url} for url in package_urls],
+        "releases": releases,
+    }
+
+
+@pytest.fixture
+def eol_api_products() -> list[dict[str, Any]]:
+    """Products of the endoflife.date API with releases far in the past and far in the future."""
+    ended = [_make_eol_release("1", "2000-01-01", "2001-01-01", True)]
+    return [
+        _make_eol_product(
+            "django",
+            "Django",
+            ["pkg:pypi/django", "pkg:deb/debian/python-django"],
+            [
+                _make_eol_release("6.0", "2025-12-03", "2999-04-30", False),
+                _make_eol_release("5.2", "2025-04-02", "2999-04-30", False),
+                _make_eol_release("3.2", "2021-04-06", "2024-04-01", True),
+                _make_eol_release("1.10", "2016-08-01", "2999-01-01", False),
+                _make_eol_release("1.1", "2009-07-29", "2011-01-01", True),
+            ],
+        ),
+        _make_eol_product(
+            "angular",
+            "Angular",
+            ["pkg:npm/%40angular/core"],
+            [_make_eol_release("12", "2021-05-13", "2022-11-12", True)],
+        ),
+        _make_eol_product(
+            "spring-boot",
+            "Spring Boot",
+            [
+                "pkg:maven/org.springframework.boot/spring-boot",
+                "pkg:maven/org.springframework.boot/spring-boot-starter-web",
+            ],
+            [_make_eol_release("2.7", "2022-05-31", "2023-06-30", True)],
+        ),
+        _make_eol_product(
+            "laravel",
+            "Laravel",
+            ["pkg:composer/laravel/framework"],
+            [_make_eol_release("8", "2020-09-08", "2023-01-24", True)],
+        ),
+        _make_eol_product(
+            "log4j",
+            "Apache Log4j",
+            ["pkg:maven/org.apache.logging.log4j/log4j-core"],
+            [
+                _make_eol_release("2", "2014-07-12", None, False),
+                _make_eol_release("2.12", "2019-06-26", "2021-12-14", True),
+                _make_eol_release("1", "2001-01-08", None, True),
+            ],
+        ),
+        _make_eol_product(
+            "zope",
+            "Zope",
+            ["pkg:pypi/Zope.Interface_X"],
+            ended,
+        ),
+        _make_eol_product("first", "First", ["pkg:npm/shared"], ended),
+        _make_eol_product("second", "Second", ["pkg:npm/shared"], ended),
+        _make_eol_product(
+            "distribution",
+            "Distribution",
+            [
+                "pkg:rpm/redhat/nginx",
+                "pkg:deb/debian/nginx",
+                "pkg:apk/alpine/nginx",
+                "pkg:alpm/arch/nginx",
+                "pkg:oci/nginx?repository_url=cgr.dev/chainguard",
+                "pkg:swid/nginx?tag_id=nginx",
+            ],
+            ended,
+        ),
+    ]
+
+
+@pytest.fixture
+def end_of_life_data(
+    eol_api_products: list[dict[str, Any]],
+    requests_mock: rq_mock.mocker.Mocker,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> pathlib.Path:
+    """Replace the data file shipped with the agent by one built from the test products."""
+    path = tmp_path / "endoflife.json.gz"
+    requests_mock.get(update.API_URL, json={"result": eol_api_products})
+    update.update(path)
+    monkeypatch.setattr(end_of_life, "DATA_PATH", path)
+    return path
