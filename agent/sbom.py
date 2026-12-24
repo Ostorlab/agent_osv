@@ -10,8 +10,10 @@ SPDX_JSON_FILE_NAME = "sbom.spdx.json"
 SPDX_YAML_FILE_NAME = "sbom.spdx.yml"
 SPDX_TAG_VALUE_FILE_NAME = "sbom.spdx"
 
-CYCLONEDX_XML_PATTERN = re.compile(
-    rb"<(?:[\w.-]+:)?bom\s[^>]*[\"']http://cyclonedx\.org/schema/bom/"
+CYCLONEDX_XML_ROOT_PATTERN = re.compile(
+    rb"(?:\s++|<\?.*?\?>|<!--.*?-->|<!DOCTYPE[^>]*+>)*+"
+    rb"<(?:[\w.-]+:)?bom\s[^>]*[\"']http://cyclonedx\.org/schema/bom/",
+    re.DOTALL,
 )
 SPDX_TAG_VALUE_PATTERN = re.compile(rb"^SPDXVersion:\s*SPDX-", re.MULTILINE)
 SPDX_YAML_PATTERN = re.compile(
@@ -40,7 +42,7 @@ def detect_file_name(content: bytes) -> str | None:
     if document.startswith(b"{") is True:
         return _detect_json_file_name(document)
     if document.startswith(b"<") is True:
-        if CYCLONEDX_XML_PATTERN.search(document) is not None:
+        if CYCLONEDX_XML_ROOT_PATTERN.match(document) is not None:
             return CYCLONEDX_XML_FILE_NAME
         return None
     if SPDX_TAG_VALUE_PATTERN.search(document) is not None:

@@ -18,6 +18,10 @@ from agent import sbom
             b'<c:bom version="1" xmlns:c="http://cyclonedx.org/schema/bom/1.4"></c:bom>',
             "bom.xml",
         ),
+        (
+            b'<?xml version="1.0"?>\n<!-- one --><!-- <two> -->\n<bom xmlns="http://cyclonedx.org/schema/bom/1.6">',
+            "bom.xml",
+        ),
         (b'{"spdxVersion": "SPDX-2.3", "packages": []}', "sbom.spdx.json"),
         (b"SPDXID: SPDXRef-DOCUMENT\nspdxVersion: SPDX-2.3\n", "sbom.spdx.yml"),
         (b"SPDXVersion: SPDX-2.3\nDataLicense: CC0-1.0\n", "sbom.spdx"),
@@ -39,8 +43,12 @@ def testDetectFileName_whenContentIsSbom_returnsNameOfItsFormat(
         b'{"bomFormat": "CycloneDX"',
         b'{"spdxVersion": null}',
         b'<project xmlns="http://maven.apache.org/POM/4.0.0"></project>',
+        b'<root><bom xmlns="http://cyclonedx.org/schema/bom/1.5"></bom></root>',
+        b'<!-- <bom xmlns="http://cyclonedx.org/schema/bom/1.5"> --><project></project>',
         b"\xdd\xff\x00",
         pytest.param(b'{"a":' * 1_000_000, id="deeply nested JSON"),
+        pytest.param(b"<bom " * 200_000, id="unclosed bom tags"),
+        pytest.param(b"<!-- -->" * 200_000, id="only XML comments"),
     ],
 )
 def testDetectFileName_whenContentIsNotSbom_returnsNone(content: bytes) -> None:

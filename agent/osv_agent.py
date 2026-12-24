@@ -931,11 +931,10 @@ class OSVAgent(
             return
 
         matched_file_name = _matched_supported_file_name(path)
-        sbom_file_name = sbom.detect_file_name(content) if path is None else None
         if matched_file_name is not None:
             # The message carries a known dependency file name, scan only that format.
             candidate_file_names = [matched_file_name]
-        elif sbom_file_name is not None:
+        elif (sbom_file_name := sbom.detect_file_name(content)) is not None:
             candidate_file_names = [sbom_file_name]
             content = sbom.strip_byte_order_mark(content)
         elif path is None:
