@@ -46,7 +46,7 @@ def testDetectFileName_whenContentIsSbom_returnsNameOfItsFormat(
         b'<root><bom xmlns="http://cyclonedx.org/schema/bom/1.5"></bom></root>',
         b'<!-- <bom xmlns="http://cyclonedx.org/schema/bom/1.5"> --><project></project>',
         b"\xdd\xff\x00",
-        pytest.param(b'{"a":' * 1_000_000, id="deeply nested JSON"),
+        pytest.param(b'{"bomFormat":' * 1_000_000, id="deeply nested JSON"),
         pytest.param(b"<bom " * 200_000, id="unclosed bom tags"),
         pytest.param(b"<!-- -->" * 200_000, id="only XML comments"),
     ],

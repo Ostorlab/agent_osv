@@ -15,6 +15,7 @@ CYCLONEDX_XML_ROOT_PATTERN = re.compile(
     rb"<(?:[\w.-]+:)?bom\s[^>]*[\"']http://cyclonedx\.org/schema/bom/",
     re.DOTALL,
 )
+SBOM_JSON_KEYS = (b'"bomFormat"', b'"spdxVersion"')
 SPDX_TAG_VALUE_PATTERN = re.compile(rb"^SPDXVersion:\s*SPDX-", re.MULTILINE)
 SPDX_YAML_PATTERN = re.compile(
     rb"^[\"']?spdxVersion[\"']?:\s*[\"']?SPDX-", re.MULTILINE
@@ -53,7 +54,12 @@ def detect_file_name(content: bytes) -> str | None:
 
 
 def _detect_json_file_name(document: bytes) -> str | None:
-    """Return the file name of a JSON SBOM, None when the JSON is invalid, nested too deeply or not an SBOM."""
+    """Return the file name of a JSON SBOM, None when the JSON is invalid, nested too deeply or not an SBOM.
+
+    The document is parsed only when it holds a key that identifies an SBOM, since lock files can be very large.
+    """
+    if any(key in document for key in SBOM_JSON_KEYS) is False:
+        return None
     try:
         parsed = json.loads(document)
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
