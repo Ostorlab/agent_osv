@@ -301,8 +301,9 @@ def testAgentOSV_whenFileIsSbom_scansItUnderTheNameOfItsFormat(
     """An SBOM is recognised from its content, with or without a file name: it is scanned once, under a name
     OSV scanner accepts for its format and without a byte order mark."""
     monkeypatch.chdir(tmp_path)
-    run_command_mock = mocker.patch(
-        "agent.osv_agent._run_command", return_value=fake_osv_output
+    subprocess_mock = mocker.patch(
+        "subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, fake_osv_output, None),
     )
     mocker.patch("time.sleep")
     mocker.patch("agent.osv_output_handler.calculate_risk_rating", return_value="HIGH")
@@ -313,7 +314,7 @@ def testAgentOSV_whenFileIsSbom_scansItUnderTheNameOfItsFormat(
         )
     )
 
-    assert [call.args[0][-1] for call in run_command_mock.call_args_list] == [file_name]
+    assert [call.args[0][-1] for call in subprocess_mock.call_args_list] == [file_name]
     assert (tmp_path / file_name).read_bytes().startswith(b"{") is True
     assert len(agent_mock) == 1
 
