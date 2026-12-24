@@ -480,7 +480,7 @@ def testParseVulnerabilitiesOsvApi_whenEcosystemGiven_ignoresOtherEcosystemEntri
         output,
         package_name="jquery",
         package_version="2.2.0",
-        ecosystem="npm",
+        ecosystems=["npm"],
     )
 
     assert parsed[0].fixed_version == "3.0.0"
@@ -520,7 +520,7 @@ def testParseVulnerabilitiesOsvApi_whenEcosystemIsVersioned_keepsTheFixOfTheQuer
         output={"vulns": [record]},
         package_name="curl",
         package_version="7.63.0",
-        ecosystem="Debian",
+        ecosystems=["Debian"],
     )
 
     assert parsed[0].fixed_version == "7.64.0"
@@ -867,7 +867,7 @@ def testParseVulnerabilitiesOsvApi_whenCveIsInUpstream_extractsIt(
         output=osvapi_curl_debian10,
         package_name="curl",
         package_version="7.64.0",
-        ecosystem="Debian",
+        ecosystems=["Debian"],
     )
 
     assert parsed[0].cves == ["CVE-2023-23916"]

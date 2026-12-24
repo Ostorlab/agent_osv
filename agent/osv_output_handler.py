@@ -239,7 +239,7 @@ def parse_vulnerabilities_osv_api(
     package_version: str,
     api_key: str | None = None,
     whitelisted_ecosystems: list[str] | None = None,
-    ecosystem: str | None = None,
+    ecosystems: list[str] | None = None,
 ) -> list[VulnData]:
     """Parse the OSV API response to extract vulnerabilities.
 
@@ -249,7 +249,7 @@ def parse_vulnerabilities_osv_api(
         package_version: The package version.
         api_key: The NVD API key.
         whitelisted_ecosystems: The ecosystems to keep advisories for.
-        ecosystem: The ecosystem the query was scoped to, when it was.
+        ecosystems: The ecosystems the queries were scoped to, when they were.
 
     Returns:
         Parsed output.
@@ -268,7 +268,7 @@ def parse_vulnerabilities_osv_api(
     whitlisted_vulnerabilities = _whitelist_vulnz_from_ecosystems(
         vulnerabilities, whitelisted_ecosystems
     )
-    if ecosystem is None and _is_alpine_only(whitelisted_ecosystems) is False:
+    if ecosystems is None and _is_alpine_only(whitelisted_ecosystems) is False:
         whitlisted_vulnerabilities = [
             vulnerability
             for vulnerability in whitlisted_vulnerabilities
@@ -286,7 +286,7 @@ def parse_vulnerabilities_osv_api(
             vulnerability.get("affected"),
             package_name,
             package_version=package_version,
-            ecosystem=ecosystem,
+            ecosystems=ecosystems,
             whitelisted_ecosystems=whitelisted_ecosystems,
         )
         fixed_versions.extend(vulnerability_fixed_versions)
@@ -698,7 +698,7 @@ def _get_fixed_versions(
     affected_data: list[dict[str, Any]] | None,
     package_name: str | None,
     package_version: str | None = None,
-    ecosystem: str | None = None,
+    ecosystems: list[str] | None = None,
     whitelisted_ecosystems: list[str] | None = None,
 ) -> tuple[list[str], bool]:
     """Collect the fixed-version endpoints of the affected intervals that
@@ -717,8 +717,8 @@ def _get_fixed_versions(
 
     Only the entries whose package name matches the queried package
     (case-insensitive; an entry without a package is treated as the queried
-    package) and whose ecosystem matches, when one is given, are considered.
-    For a query that names no distribution (no ``ecosystem``, and a whitelist
+    package) and whose ecosystem matches one of those given, if any, are considered.
+    For a query that names no distribution (no ``ecosystems``, and a whitelist
     that is not Alpine alone, such as the native libraries one),
     distribution-namespace entries
     (``Debian:11``, ``AlmaLinux:8``, ... — see
@@ -750,7 +750,7 @@ def _get_fixed_versions(
         parse_version(package_version) if package_version is not None else None
     )
     has_no_distribution = (
-        ecosystem is None and _is_alpine_only(whitelisted_ecosystems) is False
+        ecosystems is None and _is_alpine_only(whitelisted_ecosystems) is False
     )
     fixed_versions: list[str] = []
     has_unfixed_covering_interval = False
@@ -765,9 +765,9 @@ def _get_fixed_versions(
             continue
         entry_ecosystem = package.get("ecosystem")
         if (
-            ecosystem is not None
+            ecosystems is not None
             and entry_ecosystem is not None
-            and _is_ecosystem_accepted(entry_ecosystem, [ecosystem]) is False
+            and _is_ecosystem_accepted(entry_ecosystem, ecosystems) is False
         ):
             continue
         if (

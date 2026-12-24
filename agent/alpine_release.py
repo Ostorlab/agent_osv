@@ -1,9 +1,9 @@
-"""Identify the Alpine release an apk belongs to from the package indexes the releases publish.
+"""Identify the Alpine releases an apk can come from, from the package indexes the releases publish.
 
 An .apk does not name its release, but every release publishes an `APKINDEX.tar.gz` per repository listing the origin
 and the full `pkgver-rN` version of each package it ships. Only the current revision is listed, and a release raises
-the revision of a package as it patches it: the release of an apk is one that ships the same `pkgver` at the same or a
-higher revision.
+the revision of a package as it patches it: an apk can come from any release that ships the same `pkgver` at the same
+or a higher revision.
 """
 
 import io
@@ -118,34 +118,32 @@ def _load_release_index(release: str) -> PackageIndex:
     return packages
 
 
-def find_release(origin: str, version: str, releases: list[str]) -> str | None:
-    """The release of `releases` the package most likely comes from, None when none ships its `pkgver`.
-
-    A release qualifies when it ships the same `pkgver` at the same or a higher revision. The closest revision wins,
-    and the newest release when several ship that one.
+def find_releases(origin: str, version: str, releases: list[str]) -> list[str]:
+    """The releases of `releases` the package can come from: those shipping its `pkgver` at its revision or higher.
 
     Args:
         origin: The origin package name.
         version: The full version, `-rN` revision included.
         releases: Release names such as `v3.20`, oldest first.
+
+    Returns:
+        The fitting releases in the order given, empty when none fits or the version is not an apk version.
     """
     version_key = parse_version(version)
     if version_key is None:
-        return None
+        return []
     *package_version, revision = version_key
-    closest_release: str | None = None
-    closest_revision: int | None = None
-    for release in reversed(releases):
+    fitting_releases: list[str] = []
+    for release in releases:
         for listed_version in _load_release_index(release).get(origin, set()):
             listed_key = parse_version(listed_version)
             if listed_key is None:
                 continue
             *listed_package_version, listed_revision = listed_key
-            if listed_package_version != package_version or listed_revision < revision:
-                continue
-            if listed_revision == revision:
-                return release
-            if closest_revision is None or listed_revision < closest_revision:
-                closest_release = release
-                closest_revision = listed_revision
-    return closest_release
+            if (
+                listed_package_version == package_version
+                and listed_revision >= revision
+            ):
+                fitting_releases.append(release)
+                break
+    return fitting_releases
