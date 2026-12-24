@@ -1,4 +1,5 @@
 ostorlab[agent]>=2.9.1
 rich
 python-magic
+packaging
 cvss

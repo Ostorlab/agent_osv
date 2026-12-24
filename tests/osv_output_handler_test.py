@@ -1069,6 +1069,85 @@ def testParseVulnerabilitiesOsvApi_whenRecordsLackDetails_keepsTheAvailableText(
     )
 
 
+@pytest.mark.parametrize(("ecosystem", "expected"), [("PyPI", ["4.0.2"]), ("npm", [])])
+def testGetFixedVersions_whenEntrySpellsTheNameDifferently_matchesItOnPyPIOnly(
+    ecosystem: str, expected: list[str]
+) -> None:
+    """PyPI treats `Flask_Cors` and `flask-cors` as one distribution, other ecosystems as two packages."""
+    affected = [
+        {
+            "package": {"ecosystem": ecosystem, "name": "Flask_Cors"},
+            "ranges": [
+                {
+                    "type": "ECOSYSTEM",
+                    "events": [{"introduced": "0"}, {"fixed": "4.0.2"}],
+                }
+            ],
+        }
+    ]
+
+    endpoints, _ = osv_output_handler._get_fixed_versions(
+        affected, "flask-cors", package_version="3.0.0", ecosystems=[ecosystem]
+    )
+
+    assert endpoints == expected
+
+
+@pytest.mark.parametrize(
+    ("package_name", "installed", "intervals", "expected"),
+    [
+        ("pyyaml", "5.3.1", [("0", "5.4")], "5.4"),
+        ("django", "4.2", [("0", "4.2.1"), ("5.0", "5.0.1")], "4.2.1"),
+    ],
+)
+def testParseVulnerabilitiesOsvApi_whenPyPIVersionsAreNotSemver_recommendsTheFixOfTheInstalledBranch(
+    mocker: plugin.MockerFixture,
+    package_name: str,
+    installed: str,
+    intervals: list[tuple[str, str]],
+    expected: str,
+) -> None:
+    """Python package versions with two components are compared in the PyPI order."""
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH", description="", fixed_version=None, cvss_v3_vector=None
+        ),
+    )
+    output = {
+        "vulns": [
+            {
+                "id": "GHSA-1",
+                "aliases": ["CVE-2026-1"],
+                "affected": [
+                    {
+                        "package": {"name": package_name, "ecosystem": "PyPI"},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [
+                                    {"introduced": introduced},
+                                    {"fixed": fixed},
+                                ],
+                            }
+                            for introduced, fixed in intervals
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    parsed = osv_output_handler.parse_vulnerabilities_osv_api(
+        output=output,
+        package_name=package_name,
+        package_version=installed,
+        ecosystems=["PyPI"],
+    )
+
+    assert parsed[0].fixed_version == expected
+
+
 NATIVE_LIBRARY_ECOSYSTEMS = ["OSS-Fuzz", "Alpine", "Debian", "Linux", "Bitnami"]
 
 

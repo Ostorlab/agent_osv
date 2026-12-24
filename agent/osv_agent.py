@@ -77,6 +77,7 @@ OSV_ECOSYSTEM_MAPPING = {
     "MACHO_LIBRARY": [*NATIVE_LIBRARY_ECOSYSTEMS, "SwiftURL"],
     "PE_LIBRARY": NATIVE_LIBRARY_ECOSYSTEMS,
     "ALPINE_PACKAGE": ["Alpine"],
+    "PYTHON_LIBRARY": ["PyPI"],
     # Wappalyzer sends its category name as the library type.
     "JavaScript libraries": ["npm"],
     "JavaScript frameworks": ["npm"],
@@ -1002,6 +1003,8 @@ class OSVAgent(
 
         if message.selector in SERVICE_LIBRARY_SELECTORS and ecosystem == "npm":
             package_name = _npm_package_name(str(package_name))
+        if ecosystem == "PyPI":
+            package_name = osv_output_handler.normalize_pypi_name(str(package_name))
 
         queried_ecosystems = [ecosystem] if ecosystem is not None else None
         if package_type == "ALPINE_PACKAGE":
