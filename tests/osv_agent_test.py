@@ -1,5 +1,6 @@
 """Unittests for OSV agent."""
 
+import functools
 import json
 import logging
 import pathlib
@@ -266,6 +267,50 @@ def testAgentOSV_whenAnalysisRunsWithNoFileName_shouldBruteForceTheName(
 
     test_agent.process(scan_message_file_no_name)
 
+    assert len(agent_mock) == 1
+
+
+def _scan_poetry_lock_file(
+    osv_output: str, command: list[str], **kwargs: Any
+) -> subprocess.CompletedProcess[str]:
+    """Report vulnerabilities under the two names that fit a Poetry lock file, and none under the others."""
+    if command[-1] in ("poetry.lock", "pdm.lock"):
+        return subprocess.CompletedProcess(command, 1, osv_output, None)
+    return subprocess.CompletedProcess(command, 0, '{"results": []}', None)
+
+
+def testAgentOSV_whenSeveralNamesFitTheFile_shouldStopAtTheFirstWithVulnerabilities(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    scan_message_file_no_name: message.Message,
+    mocker: plugin.MockerFixture,
+    fake_osv_output: str,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Poetry lock file is read as Cargo.lock with no package, then gives the same vulnerabilities as poetry.lock
+    and as pdm.lock: the empty result does not end the search and the vulnerabilities are reported once."""
+    monkeypatch.chdir(tmp_path)
+    subprocess_mock = mocker.patch(
+        "subprocess.run",
+        side_effect=functools.partial(_scan_poetry_lock_file, fake_osv_output),
+    )
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH",
+            description="description",
+            fixed_version="2",
+            cvss_v3_vector=None,
+        ),
+    )
+
+    test_agent.process(scan_message_file_no_name)
+
+    scanned_names = [call.args[0][-1] for call in subprocess_mock.call_args_list]
+    assert "Cargo.lock" in scanned_names
+    assert scanned_names[-1] == "poetry.lock"
     assert len(agent_mock) == 1
 
 
