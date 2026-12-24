@@ -24,7 +24,7 @@ from ostorlab.assets import repository_archive as repository_archive_asset
 from ostorlab.runtimes import definitions as runtime_definitions
 from rich import logging as rich_logging
 
-from agent import alpine_release, hotpatch, osv_output_handler, utils
+from agent import alpine_release, hotpatch, osv_output_handler, sbom, utils
 from agent.api_manager import osv_service_api
 
 SUPPORTED_OSV_FILE_NAMES = [
@@ -931,9 +931,13 @@ class OSVAgent(
             return
 
         matched_file_name = _matched_supported_file_name(path)
+        sbom_file_name = sbom.detect_file_name(content) if path is None else None
         if matched_file_name is not None:
             # The message carries a known dependency file name, scan only that format.
             candidate_file_names = [matched_file_name]
+        elif sbom_file_name is not None:
+            candidate_file_names = [sbom_file_name]
+            content = sbom.strip_byte_order_mark(content)
         elif path is None:
             # No file name to rely on, fall back to brute-forcing every format and let OSV
             # validate the content instead of guessing the format here.
