@@ -1,9 +1,10 @@
+import datetime
 from typing import Any
 
 import pytest
 from pytest_mock import plugin
 
-from agent import cve_service_api, osv_output_handler
+from agent import cve_service_api, end_of_life, osv_output_handler
 
 
 def testBuildReferences_always_returnReferencesFromTheOsvOutput() -> None:
@@ -1367,3 +1368,52 @@ def testParseVulnerabilitiesOsvApi_whenManyCvesHaveNoSeverity_capsTheNvdLookups(
     assert len(parsed[0].cves) == 100
     assert parsed[0].risk == "MEDIUM"
     assert lookup.call_count == osv_output_handler.MAX_NVD_LOOKUPS_PER_LIBRARY
+
+
+def testBuildEndOfLifeVuln_whenReleaseHasNoEndOfLifeDate_reportsDateAsNotPublished() -> (
+    None
+):
+    """A release that ended without a date is described without one."""
+    finding = end_of_life.Finding(
+        product_name="log4j",
+        product_label="Apache Log4j",
+        release_name="1",
+        eol=None,
+        supported_release_names=["2"],
+        components=["pkg:maven/log4j/log4j@1.2.17"],
+    )
+
+    vulnz = list(osv_output_handler.build_end_of_life_vuln([finding]))
+
+    assert vulnz[0].entry.title == "End-of-life software: Apache Log4j 1"
+    assert vulnz[0].entry.description == "Apache Log4j 1 has reached end of life."
+    assert "- **End of life**: `not published`" in vulnz[0].technical_detail
+
+
+def testBuildEndOfLifeVuln_whenComponentsExceedShownLimit_countsTheHiddenOnes() -> None:
+    """Only the first components are listed, followed by the count of the others."""
+    components = [
+        f"pkg:maven/org.springframework.boot/starter-{index}@2.7.18"
+        for index in range(osv_output_handler.MAX_SHOWN_COMPONENTS + 3)
+    ]
+    finding = end_of_life.Finding(
+        product_name="spring-boot",
+        product_label="Spring Boot",
+        release_name="2.7",
+        eol=datetime.date(2023, 11, 24),
+        supported_release_names=[],
+        components=components,
+    )
+
+    vulnz = list(osv_output_handler.build_end_of_life_vuln([finding]))
+
+    technical_detail = vulnz[0].technical_detail
+    assert (
+        f"`{components[osv_output_handler.MAX_SHOWN_COMPONENTS - 1]}`"
+        in technical_detail
+    )
+    assert (
+        f"`{components[osv_output_handler.MAX_SHOWN_COMPONENTS]}`"
+        not in technical_detail
+    )
+    assert technical_detail.endswith("  - and 3 more\n") is True

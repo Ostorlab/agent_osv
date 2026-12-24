@@ -1,8 +1,10 @@
 """Read and complete package URLs."""
 
+import re
 from urllib import parse
 
 VERSION_SAFE_CHARACTERS = ":+"
+PYPI_SEPARATORS_PATTERN = re.compile(r"[-_.]+")
 
 
 def _split_suffix(package_url: str) -> tuple[str, str]:
@@ -45,7 +47,7 @@ def normalize_name(name: str) -> str:
     """
     lowercase_name = name.lower()
     if lowercase_name.startswith("pkg:pypi/") is True:
-        return lowercase_name.replace("_", "-").replace(".", "-")
+        return PYPI_SEPARATORS_PATTERN.sub("-", lowercase_name)
     return lowercase_name
 
 
