@@ -1,8 +1,9 @@
 """Identify the Alpine release an apk belongs to from the package indexes the releases publish.
 
 An .apk does not name its release, but every release publishes an `APKINDEX.tar.gz` per repository listing the origin
-and the full `pkgver-rN` version of each package it ships. An exact origin and version match pins the release. When
-several releases ship the same revision, the newest one is returned.
+and the full `pkgver-rN` version of each package it ships. Only the current revision is listed, and a release raises
+the revision of a package as it patches it: the release of an apk is one that ships the same `pkgver` at the same or a
+higher revision.
 """
 
 import io
@@ -41,7 +42,9 @@ VersionKey = tuple[tuple[int, ...], str, tuple[tuple[int, int], ...], int]
 
 logger = logging.getLogger(__name__)
 
-_RELEASE_INDEXES: dict[str, frozenset[tuple[str, str]]] = {}
+PackageIndex = dict[str, set[str]]
+
+_RELEASE_INDEXES: dict[str, PackageIndex] = {}
 
 
 def parse_version(version: str) -> VersionKey | None:
@@ -61,13 +64,13 @@ def parse_version(version: str) -> VersionKey | None:
     )
 
 
-def _parse_index(content: bytes) -> frozenset[tuple[str, str]]:
-    """The `(origin, version)` pairs listed by an `APKINDEX.tar.gz` archive."""
-    packages: set[tuple[str, str]] = set()
+def _parse_index(content: bytes) -> PackageIndex:
+    """The versions listed by an `APKINDEX.tar.gz` archive for each origin."""
+    packages: PackageIndex = {}
     with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as archive:
         member = archive.extractfile(INDEX_FILE_NAME)
         if member is None:
-            return frozenset()
+            return {}
         text = member.read().decode("utf-8", errors="replace")
     for block in text.split("\n\n"):
         fields: dict[str, str] = {}
@@ -78,12 +81,12 @@ def _parse_index(content: bytes) -> frozenset[tuple[str, str]]:
         version = fields.get("V")
         origin = fields.get("o", fields.get("P"))
         if version is not None and origin is not None:
-            packages.add((origin, version))
-    return frozenset(packages)
+            packages.setdefault(origin, set()).add(version)
+    return packages
 
 
-def _load_release_index(release: str) -> frozenset[tuple[str, str]]:
-    """The packages of a release, downloaded once per process.
+def _load_release_index(release: str) -> PackageIndex:
+    """The package versions of a release, downloaded once per process.
 
     A repository that cannot be fetched or read ends the download: the packages read before it are kept, and the
     release is not asked again.
@@ -91,7 +94,7 @@ def _load_release_index(release: str) -> frozenset[tuple[str, str]]:
     cached = _RELEASE_INDEXES.get(release)
     if cached is not None:
         return cached
-    packages: set[tuple[str, str]] = set()
+    packages: PackageIndex = {}
     for repository in INDEX_REPOSITORIES:
         url = APKINDEX_URL.format(
             release=release, repository=repository, arch=INDEX_ARCH
@@ -99,7 +102,8 @@ def _load_release_index(release: str) -> frozenset[tuple[str, str]]:
         try:
             response = requests.get(url, timeout=INDEX_TIMEOUT_SECONDS)
             response.raise_for_status()
-            packages.update(_parse_index(response.content))
+            for origin, versions in _parse_index(response.content).items():
+                packages.setdefault(origin, set()).update(versions)
         except (
             requests.RequestException,
             tarfile.TarError,
@@ -110,21 +114,38 @@ def _load_release_index(release: str) -> frozenset[tuple[str, str]]:
         ) as e:
             logger.warning("Could not read the Alpine index %s: %s", url, e)
             break
-    index = frozenset(packages)
-    _RELEASE_INDEXES[release] = index
-    return index
+    _RELEASE_INDEXES[release] = packages
+    return packages
 
 
 def find_release(origin: str, version: str, releases: list[str]) -> str | None:
-    """The newest release of `releases` whose index lists the package at exactly this version, None when none does.
+    """The release of `releases` the package most likely comes from, None when none ships its `pkgver`.
+
+    A release qualifies when it ships the same `pkgver` at the same or a higher revision. The closest revision wins,
+    and the newest release when several ship that one.
 
     Args:
         origin: The origin package name.
         version: The full version, `-rN` revision included.
         releases: Release names such as `v3.20`, oldest first.
     """
+    version_key = parse_version(version)
+    if version_key is None:
+        return None
+    *package_version, revision = version_key
+    closest_release: str | None = None
+    closest_revision: int | None = None
     for release in reversed(releases):
-        index = _load_release_index(release)
-        if (origin, version) in index:
-            return release
-    return None
+        for listed_version in _load_release_index(release).get(origin, set()):
+            listed_key = parse_version(listed_version)
+            if listed_key is None:
+                continue
+            *listed_package_version, listed_revision = listed_key
+            if listed_package_version != package_version or listed_revision < revision:
+                continue
+            if listed_revision == revision:
+                return release
+            if closest_revision is None or listed_revision < closest_revision:
+                closest_release = release
+                closest_revision = listed_revision
+    return closest_release

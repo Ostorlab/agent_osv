@@ -8,12 +8,13 @@ import re
 from collections.abc import Callable, Iterator
 from typing import Any, Protocol
 
+import cvss
 import semver
 from ostorlab.agent.kb import kb
 from ostorlab.agent.mixins import agent_report_vulnerability_mixin
 from packaging import version as packaging_version
 
-from agent import alpine_release, cve_service_api
+from agent import alpine_release, cve_service_api, distribution_version
 
 CVE_MITRE_URL = "https://cve.mitre.org/cgi-bin/cvename.cgi?name="
 RISK_RATING_MAPPING = {
@@ -35,6 +36,7 @@ RISK_PRIORITY_LEVELS = {
 }
 
 MAX_SHOWN_CVES = 10
+MAX_NVD_LOOKUPS_PER_LIBRARY = 20
 
 logger = logging.getLogger(__name__)
 
@@ -267,6 +269,16 @@ def parse_vulnerabilities_osv_api(
     whitlisted_vulnerabilities = _whitelist_vulnz_from_ecosystems(
         vulnerabilities, whitelisted_ecosystems
     )
+    if ecosystem is None and _is_alpine_only(whitelisted_ecosystems) is False:
+        whitlisted_vulnerabilities = [
+            vulnerability
+            for vulnerability in whitlisted_vulnerabilities
+            if _is_fixed_upstream(
+                vulnerability, package_name, package_version, whitelisted_ecosystems
+            )
+            is False
+        ]
+    cve_risks = _get_cve_risks(whitlisted_vulnerabilities, api_key)
     detailed_first = sorted(
         whitlisted_vulnerabilities, key=lambda record: record.get("details", "") == ""
     )
@@ -294,8 +306,11 @@ def parse_vulnerabilities_osv_api(
         elif len(filtered_cves) == 0 and (advisory_id != "" or details != ""):
             description += f"- {advisory_id} : {details}\n"
 
-        severity = vulnerability.get("database_specific", {}).get("severity")
-        risk = _vuln_risk_rating(risk=severity, cves=filtered_cves, api_key=api_key)
+        risk = _get_record_risk(vulnerability)
+        if risk is None:
+            risk = calculate_risk_rating(
+                [cve_risks[cve] for cve in filtered_cves if cve in cve_risks]
+            )
         # Keep the summary and the cvss_v3_vector of the vulnerability with the highest risk rating
         old_risk = RISK_PRIORITY_LEVELS.get(
             highest_risk_vuln_info.get("risk", "POTENTIALLY").upper()
@@ -385,6 +400,132 @@ def _whitelist_vulnz_from_ecosystems(
                 whitelisted.append(vuln)
                 break
     return whitelisted
+
+
+def _parse_release_number(ecosystem: str) -> tuple[int, ...]:
+    """The number of a distribution release (`Debian:12`, `Alpine:v3.20`), empty when it names none."""
+    return tuple(int(number) for number in re.findall(r"\d+", ecosystem))
+
+
+def _is_fixed_upstream(
+    vulnerability: dict[str, Any],
+    package_name: str,
+    package_version: str,
+    accepted_ecosystems: list[str] | None,
+) -> bool:
+    """Whether the detected upstream version comes after the fix every distribution release of the record packages.
+
+    OSV compares the detected version with the distribution one as a whole, so an epoch (`1:1.1.4-10`) ranks a fix
+    above any upstream version. Here only the upstream releases are compared. The same upstream release does not count
+    as fixed, because the distribution revision may carry the patch.
+
+    A release that has no fix only counts when no newer release has one: an old release stays unpatched long after the
+    library is fixed.
+    """
+    version_key = distribution_version.parse_upstream(package_version)
+    if version_key is None:
+        return False
+    fixes: list[tuple[tuple[int, ...], str]] = []
+    unfixed_releases: list[tuple[int, ...]] = []
+    for affected in vulnerability.get("affected") or []:
+        package = affected.get("package") or {}
+        entry_ecosystem = package.get("ecosystem")
+        if (package.get("name") or "").lower() != package_name.lower():
+            continue
+        if (
+            accepted_ecosystems is not None
+            and len(accepted_ecosystems) > 0
+            and _is_ecosystem_accepted(entry_ecosystem, accepted_ecosystems) is False
+        ):
+            continue
+        if (
+            entry_ecosystem is None
+            or _is_distribution_ecosystem(entry_ecosystem) is False
+        ):
+            return False
+        release = _parse_release_number(entry_ecosystem)
+        limits = [
+            str(event.get("fixed", event.get("last_affected")))
+            for ranges_data in affected.get("ranges", [])
+            if ranges_data.get("type") != "GIT"
+            for event in ranges_data.get("events", [])
+            if "fixed" in event or "last_affected" in event
+        ]
+        if len(limits) == 0:
+            unfixed_releases.append(release)
+        fixes.extend((release, limit) for limit in limits)
+    if len(fixes) == 0:
+        return False
+    newest_fixed_release = max(release for release, _ in fixes)
+    if any(release >= newest_fixed_release for release in unfixed_releases) is True:
+        return False
+    for _, limit in fixes:
+        limit_key = distribution_version.parse_packaged(limit)
+        if limit_key is None or version_key <= limit_key:
+            return False
+    return True
+
+
+def _get_record_risk(vulnerability: dict[str, Any]) -> str | None:
+    """The risk rating an OSV record carries, None when it has no severity.
+
+    The rating of the advisory database comes first, then the CVSS v3 vector, then the CVSS v4 one.
+    """
+    rating: str | None = vulnerability.get("database_specific", {}).get("severity")
+    if rating == "MODERATE":
+        return "MEDIUM"
+    if rating is not None:
+        return rating
+    vectors = {
+        severity.get("type"): severity.get("score", "")
+        for severity in vulnerability.get("severity") or []
+    }
+    try:
+        if "CVSS_V3" in vectors:
+            return _convert_cvss_severity(
+                cvss.CVSS3(vectors["CVSS_V3"]).severities()[0]
+            )
+        if "CVSS_V4" in vectors:
+            return _convert_cvss_severity(cvss.CVSS4(vectors["CVSS_V4"]).severity)
+    except cvss.CVSSError as e:
+        logger.warning("Ignoring the CVSS vector of %s: %s", vulnerability.get("id"), e)
+    return None
+
+
+def _convert_cvss_severity(severity: str) -> str:
+    """The risk rating of a CVSS severity name."""
+    if severity == "None":
+        return "POTENTIALLY"
+    return severity.upper()
+
+
+def _get_cve_risks(
+    vulnerabilities: list[dict[str, Any]], api_key: str | None = None
+) -> dict[str, str]:
+    """The risk rating of the CVEs of a library.
+
+    A CVE takes the rating of a record that names it. The NVD is asked only for the CVEs no record rates, up to
+    `MAX_NVD_LOOKUPS_PER_LIBRARY` of them, and the others are left out.
+    """
+    risks: dict[str, str] = {}
+    unrated: list[str] = []
+    for vulnerability in vulnerabilities:
+        record_risk = _get_record_risk(vulnerability)
+        for cve in _extract_cves(vulnerability):
+            if record_risk is not None:
+                risks.setdefault(cve, record_risk)
+            elif cve not in unrated:
+                unrated.append(cve)
+    missing = [cve for cve in unrated if cve not in risks]
+    if len(missing) > MAX_NVD_LOOKUPS_PER_LIBRARY:
+        logger.warning(
+            "Asking the NVD for %d of the %d CVEs without a severity.",
+            MAX_NVD_LOOKUPS_PER_LIBRARY,
+            len(missing),
+        )
+    for cve in missing[:MAX_NVD_LOOKUPS_PER_LIBRARY]:
+        risks[cve] = cve_service_api.get_cve_data_from_api(cve, api_key).risk
+    return risks
 
 
 def _aggregate_cves(cve_ids: list[str], api_key: str | None = None) -> str:
