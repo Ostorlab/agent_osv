@@ -301,11 +301,17 @@ def testAgentOSV_whenFileIsSbom_scansItUnderTheNameOfItsFormat(
     """An SBOM is recognised from its content, with or without a file name: it is scanned once, under a name
     OSV scanner accepts for its format and without a byte order mark."""
     monkeypatch.chdir(tmp_path)
+    cve_data = cve_service_api.CVE(
+        risk="HIGH",
+        description="description",
+        fixed_version="2",
+        cvss_v3_vector=None,
+    )
     subprocess_mock = mocker.patch(
         "subprocess.run",
         return_value=subprocess.CompletedProcess([], 0, fake_osv_output, None),
     )
-    mocker.patch("time.sleep")
+    mocker.patch("agent.cve_service_api.get_cve_data_from_api", return_value=cve_data)
     mocker.patch("agent.osv_output_handler.calculate_risk_rating", return_value="HIGH")
 
     test_agent.process(
