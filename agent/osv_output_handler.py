@@ -240,7 +240,7 @@ def parse_vulnerabilities_osv_api(
     package_version: str,
     api_key: str | None = None,
     whitelisted_ecosystems: list[str] | None = None,
-    ecosystem: str | None = None,
+    ecosystems: list[str] | None = None,
 ) -> list[VulnData]:
     """Parse the OSV API response to extract vulnerabilities.
 
@@ -250,7 +250,7 @@ def parse_vulnerabilities_osv_api(
         package_version: The package version.
         api_key: The NVD API key.
         whitelisted_ecosystems: The ecosystems to keep advisories for.
-        ecosystem: The ecosystem the query was scoped to, when it was.
+        ecosystems: The ecosystems the queries were scoped to, when they were.
 
     Returns:
         Parsed output.
@@ -269,7 +269,7 @@ def parse_vulnerabilities_osv_api(
     whitlisted_vulnerabilities = _whitelist_vulnz_from_ecosystems(
         vulnerabilities, whitelisted_ecosystems
     )
-    if ecosystem is None and _is_alpine_only(whitelisted_ecosystems) is False:
+    if ecosystems is None and _is_alpine_only(whitelisted_ecosystems) is False:
         whitlisted_vulnerabilities = [
             vulnerability
             for vulnerability in whitlisted_vulnerabilities
@@ -287,7 +287,7 @@ def parse_vulnerabilities_osv_api(
             vulnerability.get("affected"),
             package_name,
             package_version=package_version,
-            ecosystem=ecosystem,
+            ecosystems=ecosystems,
             whitelisted_ecosystems=whitelisted_ecosystems,
         )
         fixed_versions.extend(vulnerability_fixed_versions)
@@ -332,7 +332,7 @@ def parse_vulnerabilities_osv_api(
         # version: no endpoint can be recommended for this package.
         fixed_version = ""
     else:
-        parse_version = _select_version_parser(whitelisted_ecosystems, ecosystem)
+        parse_version = _select_version_parser(whitelisted_ecosystems, ecosystems)
         if parse_version is _parse_version_key:
             fixed_version = _get_highest_fixed_version(fixed_versions, package_name)
         else:
@@ -668,14 +668,14 @@ def _parse_pypi_version(version: str) -> packaging_version.Version | None:
 
 
 def _select_version_parser(
-    whitelisted_ecosystems: list[str] | None, ecosystem: str | None
+    whitelisted_ecosystems: list[str] | None, ecosystems: list[str] | None
 ) -> VersionParser:
     """The version parser of the queried ecosystem: apk ordering for Alpine alone, PyPI ordering for PyPI,
     semver otherwise.
     """
     if _is_alpine_only(whitelisted_ecosystems) is True:
         return alpine_release.parse_version
-    if ecosystem == "PyPI":
+    if ecosystems == ["PyPI"]:
         return _parse_pypi_version
     return _parse_version_key
 
@@ -717,9 +717,11 @@ def normalize_pypi_name(distribution_name: str) -> str:
     return re.sub(r"[-_.]+", "-", distribution_name.strip()).lower()
 
 
-def _is_same_package(entry_name: str, package_name: str, ecosystem: str | None) -> bool:
+def _is_same_package(
+    entry_name: str, package_name: str, ecosystems: list[str] | None
+) -> bool:
     """Tell whether an advisory entry names the package, comparing PyPI names in their normalised form."""
-    if ecosystem == "PyPI":
+    if ecosystems == ["PyPI"]:
         return normalize_pypi_name(entry_name) == normalize_pypi_name(package_name)
     return entry_name.lower() == package_name.lower()
 
@@ -728,7 +730,7 @@ def _get_fixed_versions(
     affected_data: list[dict[str, Any]] | None,
     package_name: str | None,
     package_version: str | None = None,
-    ecosystem: str | None = None,
+    ecosystems: list[str] | None = None,
     whitelisted_ecosystems: list[str] | None = None,
 ) -> tuple[list[str], bool]:
     """Collect the fixed-version endpoints of the affected intervals that
@@ -747,8 +749,8 @@ def _get_fixed_versions(
 
     Only the entries whose package name matches the queried package
     (case-insensitive; an entry without a package is treated as the queried
-    package) and whose ecosystem matches, when one is given, are considered.
-    For a query that names no distribution (no ``ecosystem``, and a whitelist
+    package) and whose ecosystem matches one of those given, if any, are considered.
+    For a query that names no distribution (no ``ecosystems``, and a whitelist
     that is not Alpine alone, such as the native libraries one),
     distribution-namespace entries
     (``Debian:11``, ``AlmaLinux:8``, ... — see
@@ -775,12 +777,12 @@ def _get_fixed_versions(
     """
     if affected_data is None:
         return [], False
-    parse_version = _select_version_parser(whitelisted_ecosystems, ecosystem)
+    parse_version = _select_version_parser(whitelisted_ecosystems, ecosystems)
     version_key = (
         parse_version(package_version) if package_version is not None else None
     )
     has_no_distribution = (
-        ecosystem is None and _is_alpine_only(whitelisted_ecosystems) is False
+        ecosystems is None and _is_alpine_only(whitelisted_ecosystems) is False
     )
     fixed_versions: list[str] = []
     has_unfixed_covering_interval = False
@@ -790,14 +792,14 @@ def _get_fixed_versions(
         if (
             package_name is not None
             and entry_name is not None
-            and _is_same_package(entry_name, package_name, ecosystem) is False
+            and _is_same_package(entry_name, package_name, ecosystems) is False
         ):
             continue
         entry_ecosystem = package.get("ecosystem")
         if (
-            ecosystem is not None
+            ecosystems is not None
             and entry_ecosystem is not None
-            and _is_ecosystem_accepted(entry_ecosystem, [ecosystem]) is False
+            and _is_ecosystem_accepted(entry_ecosystem, ecosystems) is False
         ):
             continue
         if (

@@ -51,19 +51,19 @@ def _mock_indexes(
     )
 
 
-def testFindRelease_whenSeveralReleasesShipTheVersion_returnsTheNewest(
+def testFindReleases_whenSeveralReleasesShipTheVersion_returnsThemOldestFirst(
     mocker: plugin.MockerFixture,
 ) -> None:
-    """The same revision in two releases resolves to the newest one."""
+    """Every release shipping the revision is returned."""
     entry = ("curl", "curl", "8.14.1-r2")
     _mock_indexes(mocker, {"v3.19": [entry], "v3.20": [entry]})
 
-    release = alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+    releases = alpine_release.find_releases("curl", "8.14.1-r2", RELEASES)
 
-    assert release == "v3.20"
+    assert releases == ["v3.19", "v3.20"]
 
 
-def testFindRelease_whenOnlyAnOlderReleaseShipsTheVersion_returnsIt(
+def testFindReleases_whenOnlyAnOlderReleaseShipsTheVersion_returnsIt(
     mocker: plugin.MockerFixture,
 ) -> None:
     """The release is the one whose index lists the exact revision."""
@@ -75,23 +75,23 @@ def testFindRelease_whenOnlyAnOlderReleaseShipsTheVersion_returnsIt(
         },
     )
 
-    release = alpine_release.find_release("curl", "8.12.1-r0", RELEASES)
+    releases = alpine_release.find_releases("curl", "8.12.1-r0", RELEASES)
 
-    assert release == "v3.19"
+    assert releases == ["v3.19"]
 
 
-def testFindRelease_whenSubpackageListsTheOrigin_matchesOnOrigin(
+def testFindReleases_whenSubpackageListsTheOrigin_matchesOnOrigin(
     mocker: plugin.MockerFixture,
 ) -> None:
     """A fingerprint carries the origin name, which a subpackage entry shares with its parent."""
     _mock_indexes(mocker, {"v3.20": [("curl-dev", "curl", "8.14.1-r2")]})
 
-    release = alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+    releases = alpine_release.find_releases("curl", "8.14.1-r2", RELEASES)
 
-    assert release == "v3.20"
+    assert releases == ["v3.20"]
 
 
-def testFindRelease_whenNoIndexListsTheVersion_returnsNone(
+def testFindReleases_whenNoIndexListsTheVersion_returnsNoRelease(
     mocker: plugin.MockerFixture,
 ) -> None:
     """A version newer than every index, or of another upstream release, identifies no release."""
@@ -103,12 +103,12 @@ def testFindRelease_whenNoIndexListsTheVersion_returnsNone(
         },
     )
 
-    release = alpine_release.find_release("curl", "8.14.1-r3", RELEASES)
+    releases = alpine_release.find_releases("curl", "8.14.1-r3", RELEASES)
 
-    assert release is None
+    assert releases == []
 
 
-def testFindRelease_whenThePackageIsOutdated_returnsTheReleaseShippingAHigherRevision(
+def testFindReleases_whenThePackageIsOutdated_returnsTheReleaseShippingAHigherRevision(
     mocker: plugin.MockerFixture,
 ) -> None:
     """An index lists the current revision only, so an older revision of the same version matches it."""
@@ -121,24 +121,24 @@ def testFindRelease_whenThePackageIsOutdated_returnsTheReleaseShippingAHigherRev
         },
     )
 
-    release = alpine_release.find_release("openssh", "9.7_p1-r5", RELEASES)
+    releases = alpine_release.find_releases("openssh", "9.7_p1-r5", RELEASES)
 
-    assert release == "v3.20"
+    assert releases == ["v3.20"]
 
 
 @pytest.mark.parametrize(
     "version,expected",
     [
-        ("1.36.1-r5", "v3.19"),
-        ("1.36.1-r15", "v3.19"),
-        ("1.36.1-r25", "v3.20"),
-        ("1.36.1-r31", "v3.20"),
+        ("1.36.1-r5", ["v3.19", "v3.20"]),
+        ("1.36.1-r21", ["v3.19", "v3.20"]),
+        ("1.36.1-r25", ["v3.20"]),
+        ("1.36.1-r32", []),
     ],
 )
-def testFindRelease_whenSeveralReleasesShipAHigherRevision_returnsTheClosest(
-    mocker: plugin.MockerFixture, version: str, expected: str
+def testFindReleases_whenSeveralReleasesShipAHigherRevision_returnsEveryOne(
+    mocker: plugin.MockerFixture, version: str, expected: list[str]
 ) -> None:
-    """The release with the closest revision is the one the outdated package was built for."""
+    """An outdated package fits every release shipping its version at its revision or higher."""
     _mock_indexes(
         mocker,
         {
@@ -148,12 +148,12 @@ def testFindRelease_whenSeveralReleasesShipAHigherRevision_returnsTheClosest(
         },
     )
 
-    release = alpine_release.find_release("busybox", version, RELEASES)
+    releases = alpine_release.find_releases("busybox", version, RELEASES)
 
-    assert release == expected
+    assert releases == expected
 
 
-def testFindRelease_whenIndexDownloadFails_returnsNone(
+def testFindReleases_whenIndexDownloadFails_returnsNoRelease(
     mocker: plugin.MockerFixture,
 ) -> None:
     """An unreachable mirror falls back to no answer."""
@@ -162,25 +162,36 @@ def testFindRelease_whenIndexDownloadFails_returnsNone(
         side_effect=requests.ConnectionError("down"),
     )
 
-    release = alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+    releases = alpine_release.find_releases("curl", "8.14.1-r2", RELEASES)
 
-    assert release is None
+    assert releases == []
 
 
-def testFindRelease_whenCalledTwice_downloadsEachIndexOnce(
+def testFindReleases_whenTheVersionIsNotAnApkVersion_returnsNoRelease(
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A string that does not parse as an apk version fits no release."""
+    _mock_indexes(mocker, {"v3.20": [("curl", "curl", "8.14.1-r2")]})
+
+    releases = alpine_release.find_releases("curl", "latest", RELEASES)
+
+    assert releases == []
+
+
+def testFindReleases_whenCalledTwice_downloadsEachIndexOnce(
     mocker: plugin.MockerFixture,
 ) -> None:
     """Indexes are cached for the life of the process."""
     _mock_indexes(mocker, {"v3.20": [("curl", "curl", "8.14.1-r2")]})
 
-    alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+    alpine_release.find_releases("curl", "8.14.1-r2", RELEASES)
     calls = alpine_release.requests.get.call_count  # type: ignore[attr-defined]
-    alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+    alpine_release.find_releases("curl", "8.14.1-r2", RELEASES)
 
     assert alpine_release.requests.get.call_count == calls  # type: ignore[attr-defined]
 
 
-def testFindRelease_whenIndexDownloadFailedBefore_doesNotRetryIt(
+def testFindReleases_whenIndexDownloadFailedBefore_doesNotRetryIt(
     mocker: plugin.MockerFixture,
 ) -> None:
     """A release whose index failed to download is skipped by later lookups."""
@@ -189,9 +200,9 @@ def testFindRelease_whenIndexDownloadFailedBefore_doesNotRetryIt(
         side_effect=requests.ConnectionError("down"),
     )
 
-    alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+    alpine_release.find_releases("curl", "8.14.1-r2", RELEASES)
     calls = get.call_count
-    alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+    alpine_release.find_releases("curl", "8.14.1-r2", RELEASES)
 
     assert get.call_count == calls
     assert calls == len(RELEASES)
@@ -205,7 +216,7 @@ def testFindRelease_whenIndexDownloadFailedBefore_doesNotRetryIt(
     ],
     ids=["missing_index_member", "truncated_download"],
 )
-def testFindRelease_whenIndexArchiveIsUnreadable_returnsNone(
+def testFindReleases_whenIndexArchiveIsUnreadable_returnsNoRelease(
     mocker: plugin.MockerFixture, content: bytes
 ) -> None:
     """A download without a readable index identifies no release."""
@@ -214,12 +225,12 @@ def testFindRelease_whenIndexArchiveIsUnreadable_returnsNone(
     response._content = content
     mocker.patch("agent.alpine_release.requests.get", return_value=response)
 
-    release = alpine_release.find_release("curl", "8.14.1-r2", RELEASES)
+    releases = alpine_release.find_releases("curl", "8.14.1-r2", RELEASES)
 
-    assert release is None
+    assert releases == []
 
 
-def testFindRelease_whenCommunityDownloadFails_keepsTheMainPackages(
+def testFindReleases_whenCommunityDownloadFails_keepsTheMainPackages(
     mocker: plugin.MockerFixture,
 ) -> None:
     """Packages read from `main` still identify their release."""
@@ -231,9 +242,9 @@ def testFindRelease_whenCommunityDownloadFails_keepsTheMainPackages(
         side_effect=[main, requests.ConnectionError("down")],
     )
 
-    release = alpine_release.find_release("curl", "8.14.1-r2", ["v3.20"])
+    releases = alpine_release.find_releases("curl", "8.14.1-r2", ["v3.20"])
 
-    assert release == "v3.20"
+    assert releases == ["v3.20"]
 
 
 @pytest.mark.parametrize(

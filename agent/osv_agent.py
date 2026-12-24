@@ -648,25 +648,24 @@ class OSVAgent(
 
     def _query_alpine_branches(
         self, package_name: str, version: str
-    ) -> tuple[dict[str, typing.Any] | None, str | None]:
-        """Query the Alpine release the package belongs to, or every supported release when it matches none.
+    ) -> tuple[dict[str, typing.Any] | None, list[str]]:
+        """Query every Alpine release the package can come from, or every supported release when it fits none.
 
         OSV only answers Alpine queries scoped to a release (`Alpine:v3.20`), and an apk carries no release: the
-        release is found from the package indexes the releases publish. Advisories are deduplicated by id.
+        fitting releases are found from the package indexes the releases publish. Advisories are deduplicated by id.
 
         Returns:
-            The advisories, None when no queried release answered, and the ecosystem of the identified release, None
-            when the package matches no release.
+            The advisories, None when no queried release answered, and the ecosystems of the fitting releases, empty
+            when the package fits no release.
         """
-        release = alpine_release.find_release(
+        releases = alpine_release.find_releases(
             package_name,
             version,
             [ecosystem.split(":", 1)[1] for ecosystem in ALPINE_BRANCH_ECOSYSTEMS],
         )
-        release_ecosystem: str | None = None
-        if release is not None:
-            release_ecosystem = f"Alpine:{release}"
-            branch_ecosystems = [release_ecosystem]
+        release_ecosystems = [f"Alpine:{release}" for release in releases]
+        if len(release_ecosystems) > 0:
+            branch_ecosystems = release_ecosystems
         else:
             branch_ecosystems = ALPINE_BRANCH_ECOSYSTEMS
         vulnerabilities: dict[str, dict[str, typing.Any]] = {}
@@ -683,8 +682,8 @@ class OSVAgent(
             for vulnerability in result.get("vulns", []):
                 vulnerabilities[str(vulnerability.get("id"))] = vulnerability
         if answered is False:
-            return None, release_ecosystem
-        return {"vulns": list(vulnerabilities.values())}, release_ecosystem
+            return None, release_ecosystems
+        return {"vulns": list(vulnerabilities.values())}, release_ecosystems
 
     def _is_link_in_scope(self, message: m.Message) -> bool:
         """Check whether the URL of a link message matches the scope regex, without its `user:password@` part.
@@ -1007,11 +1006,15 @@ class OSVAgent(
         if ecosystem == "PyPI":
             package_name = osv_output_handler.normalize_pypi_name(str(package_name))
 
+        queried_ecosystems = [ecosystem] if ecosystem is not None else None
         if package_type == "ALPINE_PACKAGE":
-            api_result, ecosystem = self._query_alpine_branches(
+            api_result, release_ecosystems = self._query_alpine_branches(
                 package_name, package_version
             )
             whitelisted_ecosystems = ecosystems
+            queried_ecosystems = (
+                release_ecosystems if len(release_ecosystems) > 0 else None
+            )
         else:
             api_result = self._query_osv_api(
                 package_name=package_name,
@@ -1038,7 +1041,7 @@ class OSVAgent(
             package_version=package_version,
             api_key=self.api_key,
             whitelisted_ecosystems=whitelisted_ecosystems,
-            ecosystem=ecosystem,
+            ecosystems=queried_ecosystems,
         )
         if parsed_osv_output is None:
             return

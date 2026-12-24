@@ -1,16 +1,20 @@
 """Pytest fixture for the osv agent."""
 
+import io
 import json
 import pathlib
 import subprocess
+import tarfile
 from collections.abc import Callable
 from typing import Any
 
 import pytest
+import requests
 from ostorlab.agent import definitions as agent_definitions
 from ostorlab.agent.message import message
 from ostorlab.runtimes import definitions as runtime_definitions
 from ostorlab.utils import definitions as utils_definitions
+from pytest_mock import plugin
 
 from agent import alpine_release, cve_service_api, osv_agent
 
@@ -574,6 +578,30 @@ def osvapi_alpine_curl() -> dict[str, Any]:
             }
         ]
     }
+
+
+def _serve_alpine_curl_index(url: str, timeout: int) -> requests.Response:
+    """Answer an index download: curl 8.14.1-r2 in `v3.20`, 8.14.1-r3 in `v3.21`, no package elsewhere."""
+    versions = {"v3.20": "8.14.1-r2", "v3.21": "8.14.1-r3"}
+    version = versions.get(url.split("/")[4]) if "/main/" in url else None
+    data = b"" if version is None else f"P:curl\nV:{version}\no:curl\n".encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        info = tarfile.TarInfo("APKINDEX")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    response = requests.Response()
+    response.status_code = 200
+    response._content = buffer.getvalue()
+    return response
+
+
+@pytest.fixture
+def alpine_curl_indexes(mocker: plugin.MockerFixture) -> None:
+    """Publish Alpine indexes in which curl 8.14.1-r1 fits `v3.20` and `v3.21`."""
+    mocker.patch(
+        "agent.alpine_release.requests.get", side_effect=_serve_alpine_curl_index
+    )
 
 
 @pytest.fixture(autouse=True)
