@@ -898,7 +898,12 @@ class OSVAgent(
             self._process_file_asset(message)
 
     def _process_file_asset(self, message: m.Message) -> None:
-        """Process message of type v3.asset.file or v3.asset.link."""
+        """Process message of type v3.asset.file or v3.asset.link.
+
+        A file without a name is scanned under each supported name until one reports vulnerabilities. An empty
+        result does not end the search: OSV scanner reads some formats under the name of another one and finds
+        no package in them.
+        """
         if self._is_link_in_scope(message) is False:
             return
         path = _get_path(message)
@@ -961,6 +966,7 @@ class OSVAgent(
                         output=parsed_output,
                         vulnerability_location=vulnerability_location,
                     )
+                    break
 
     def _process_fingerprint_library(self, message: m.Message) -> None:
         """Process a file or service library fingerprint."""
