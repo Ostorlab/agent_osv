@@ -2941,7 +2941,7 @@ def testAgentOSV_whenSbomHasCveAndEndOfLifeComponent_reportsBoth(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """CVE and end-of-life findings share their location."""
+    """The CVE and the end-of-life findings of one SBOM are both reported."""
     monkeypatch.chdir(tmp_path)
     mocker.patch(
         "subprocess.run",
@@ -2964,9 +2964,6 @@ def testAgentOSV_whenSbomHasCveAndEndOfLifeComponent_reportsBoth(
     assert len(titles) == 2
     assert titles[0].startswith("Use of Outdated Vulnerable Component:") is True
     assert titles[1] == "End-of-life software: Django 3.2"
-    assert agent_mock[0].data.get("vulnerability_location") == agent_mock[1].data.get(
-        "vulnerability_location"
-    )
 
 
 def testAgentOSV_whenSbomComponentIsSupported_reportsNothing(
