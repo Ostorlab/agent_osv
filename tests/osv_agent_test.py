@@ -3025,18 +3025,26 @@ def _run_scanner(
 
 
 @pytest.mark.parametrize(
-    "scanner_behaviour",
+    "scanner_behaviour, expected_reasons",
     [
-        functools.partial(_run_scanner, lockfile_code=127, sbom_code=127),
-        functools.partial(_run_scanner, lockfile_code=129, sbom_code=130),
-        FileNotFoundError("osv-scanner"),
-        subprocess.TimeoutExpired("osv-scanner", 1),
+        (
+            functools.partial(_run_scanner, lockfile_code=127, sbom_code=127),
+            ["--lockfile: OSV scanner exited with code 127", "--sbom: OSV scanner"],
+        ),
+        (
+            functools.partial(_run_scanner, lockfile_code=129, sbom_code=130),
+            ["exited with code 129", "exited with code 130"],
+        ),
+        (FileNotFoundError("osv-scanner is missing"), ["osv-scanner is missing"]),
+        (subprocess.TimeoutExpired("osv-scanner", 600), ["timed out after 600"]),
     ],
 )
 def testProcess_whenSbomCannotBeChecked_recordsFailedSbomCheckOnScan(
     test_agent_with_reporting_engine: osv_agent.OSVAgent,
     scan_message_sbom_file: message.Message,
     scanner_behaviour: Callable[..., Any] | Exception,
+    expected_reasons: list[str],
+    caplog: pytest.LogCaptureFixture,
     agent_mock: list[message.Message],
     agent_persist_mock: dict[str | bytes, str | bytes],
     mocker: plugin.MockerFixture,
@@ -3047,7 +3055,10 @@ def testProcess_whenSbomCannotBeChecked_recordsFailedSbomCheckOnScan(
     """An SBOM that no command can check is recorded on the scan."""
     monkeypatch.chdir(tmp_path)
     mocker.patch("subprocess.run", side_effect=scanner_behaviour)
-    requests_mock.post("https://reporting.test/apis/robot", json={"data": {}})
+    requests_mock.post(
+        "https://reporting.test/apis/robot",
+        json={"data": {"addScanStatus": {"scanStatus": {"key": "sbom_check"}}}},
+    )
 
     test_agent_with_reporting_engine.process(scan_message_sbom_file)
 
@@ -3058,6 +3069,12 @@ def testProcess_whenSbomCannotBeChecked_recordsFailedSbomCheckOnScan(
     assert "addScanStatus" in body["query"]
     assert body["variables"] == {"scanId": 42, "key": "sbom_check", "value": "failed"}
     assert len(agent_mock) == 1
+    warning = next(
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("Could not check the file") is True
+    )
+    assert all(reason in warning for reason in expected_reasons) is True
 
 
 @pytest.mark.parametrize(
@@ -3178,6 +3195,15 @@ def testProcess_whenScannerTimesOutOnARepositoryFile_scansTheOtherFiles(
     for file_name in ("package-lock.json", "yarn.lock"):
         (asset_path / file_name).write_text("{}", encoding="utf-8")
     mocker.patch("agent.osv_agent.ASSETS_CODE_PATH", str(tmp_path))
+    mocker.patch(
+        "agent.cve_service_api.get_cve_data_from_api",
+        return_value=cve_service_api.CVE(
+            risk="HIGH",
+            description="Test vulnerability",
+            fixed_version="",
+            cvss_v3_vector=None,
+        ),
+    )
     run_mock = mocker.patch(
         "subprocess.run",
         side_effect=functools.partial(

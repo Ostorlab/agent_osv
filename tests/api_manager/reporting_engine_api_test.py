@@ -47,6 +47,11 @@ def _count_logged_errors(caplog: pytest.LogCaptureFixture) -> int:
         ({"text": "null"}, 1),
         ({"json": ["errors"]}, 1),
         ({"json": {"errors": [{"message": "denied"}]}}, 1),
+        ({"json": {}}, 1),
+        ({"json": {"data": None}}, 1),
+        ({"json": {"data": {}}}, 1),
+        ({"json": {"data": {"addScanStatus": None}}}, 1),
+        ({"json": {"data": {"addScanStatus": {"scanStatus": None}}}}, 1),
     ],
 )
 def testProcess_whenRecordingTheFailureFails_retriesTransientFailuresAndLogsOnce(
@@ -77,13 +82,13 @@ def testProcess_whenRecordingTheFailureFails_retriesTransientFailuresAndLogsOnce
 
 
 @pytest.mark.parametrize(
-    "answer",
-    [{"data": {}}, {"data": {}, "errors": None}, {"data": {}, "errors": []}],
+    "extra_answer",
+    [{}, {"errors": None}, {"errors": []}],
 )
-def testProcess_whenReportingEngineAnswersWithoutErrors_logsNoError(
+def testProcess_whenReportingEngineRecordsTheStatus_logsNoError(
     test_agent_with_reporting_engine: osv_agent.OSVAgent,
     scan_message_sbom_file: message.Message,
-    answer: dict[str, Any],
+    extra_answer: dict[str, Any],
     agent_mock: list[message.Message],
     agent_persist_mock: dict[str | bytes, str | bytes],
     mocker: plugin.MockerFixture,
@@ -92,10 +97,14 @@ def testProcess_whenReportingEngineAnswersWithoutErrors_logsNoError(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
 ) -> None:
-    """A null or empty list of errors is not a rejection."""
+    """A recorded status with a null or empty list of errors is a success."""
     monkeypatch.chdir(tmp_path)
     mocker.patch("subprocess.run", side_effect=_run_failing_scanner)
-    requests_mock.post("https://reporting.test/apis/robot", json=answer)
+    requests_mock.post(
+        "https://reporting.test/apis/robot",
+        json={"data": {"addScanStatus": {"scanStatus": {"key": "sbom_check"}}}}
+        | extra_answer,
+    )
 
     test_agent_with_reporting_engine.process(scan_message_sbom_file)
 

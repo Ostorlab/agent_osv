@@ -368,26 +368,28 @@ def _run_osv(path: str, content: bytes) -> str | None:
         The results of the first command that has some, None when the file was checked and has none.
 
     Raises:
-        OsvCheckError: No command could check the file.
+        OsvCheckError: No command could check the file, its message holds the reason of each command.
     """
     patched_path, patched_content = hotpatch.hotpatch(path, content)
     decoded_content = patched_content.decode("utf-8", errors="ignore")
     file_name = pathlib.Path(patched_path)
     file_name.write_text(decoded_content, encoding="utf-8")
     is_checked = False
+    failures: list[str] = []
     for command in _construct_commands(file_name.name):
         logger.debug("Running command %s", command)
         try:
             output = _run_command(command)
         except OsvCheckError as e:
             logger.debug("Command %s could not check the file: %s", command, e)
+            failures.append(f"{command[-2]}: {e}")
             continue
         is_checked = True
         logger.debug("Output: %s", output)
         if output is not None:
             return output
     if is_checked is False:
-        raise OsvCheckError(f"No command could check {path}")
+        raise OsvCheckError(f"No command could check {path}: {'; '.join(failures)}")
     return None
 
 

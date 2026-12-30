@@ -82,3 +82,17 @@ def report_failed_sbom_check(url: str, api_key: str, scan_id: int) -> None:
             scan_id,
             errors,
         )
+        return
+    data = response_data.get("data")
+    result = None
+    if data is not None:
+        result = data.get("addScanStatus")
+    scan_status = None
+    if result is not None:
+        scan_status = result.get("scanStatus")
+    if scan_status is None:
+        logger.error(
+            "Reporting engine did not record the failed SBOM check of %s: %s",
+            scan_id,
+            response_data,
+        )
