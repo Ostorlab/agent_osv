@@ -84,11 +84,11 @@ def report_failed_sbom_check(url: str, api_key: str, scan_id: int) -> None:
         )
         return
     data = response_data.get("data")
-    result = None
-    if data is not None:
+    result: Any = None
+    if isinstance(data, dict) is True:
         result = data.get("addScanStatus")
-    scan_status = None
-    if result is not None:
+    scan_status: Any = None
+    if isinstance(result, dict) is True:
         scan_status = result.get("scanStatus")
     if scan_status is None:
         logger.error(

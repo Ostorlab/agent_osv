@@ -50,6 +50,8 @@ def _count_logged_errors(caplog: pytest.LogCaptureFixture) -> int:
         ({"json": {}}, 1),
         ({"json": {"data": None}}, 1),
         ({"json": {"data": {}}}, 1),
+        ({"json": {"data": "unexpected"}}, 1),
+        ({"json": {"data": {"addScanStatus": "unexpected"}}}, 1),
         ({"json": {"data": {"addScanStatus": None}}}, 1),
         ({"json": {"data": {"addScanStatus": {"scanStatus": None}}}}, 1),
     ],
