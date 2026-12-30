@@ -34,7 +34,7 @@ from agent import (
     sbom,
     utils,
 )
-from agent.api_manager import osv_service_api
+from agent.api_manager import osv_service_api, reporting_engine_api
 
 SUPPORTED_OSV_FILE_NAMES = [
     "buildscript-gradle.lockfile",
@@ -129,6 +129,7 @@ FILE_TYPE_BLACKLIST = (
     ".zip",
 )
 
+OSV_CHECKED_EXIT_CODES = (0, 128)
 ASSETS_CODE_PATH = "/code"
 ASSET_DIRECTORY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 REPOSITORY_SELECTOR = "v3.asset.repository"
@@ -176,6 +177,10 @@ logger = logging.getLogger(__name__)
 FINGERPRINT_VERSION_PATTERN = re.compile(
     r"^[0-9]+(\.[0-9A-Za-z]+)+([-+][0-9A-Za-z._-]+)?$"
 )
+
+
+class OsvCheckError(Exception):
+    """OSV scanner could not check a file."""
 
 
 def _is_valid_version(version: str) -> bool:
@@ -357,17 +362,31 @@ def _run_osv(path: str, content: bytes) -> str | None:
     Args:
         path: The file path.
         content: Scanned file content
+
+    Returns:
+        The results of the first command that has some, None when the file was checked and has none.
+
+    Raises:
+        OsvCheckError: No command could check the file.
     """
     patched_path, patched_content = hotpatch.hotpatch(path, content)
     decoded_content = patched_content.decode("utf-8", errors="ignore")
     file_name = pathlib.Path(patched_path)
     file_name.write_text(decoded_content, encoding="utf-8")
+    is_checked = False
     for command in _construct_commands(file_name.name):
         logger.debug("Running command %s", command)
-        output = _run_command(command)
+        try:
+            output = _run_command(command)
+        except OsvCheckError as e:
+            logger.warning("Command %s could not check the file: %s", command, e)
+            continue
+        is_checked = True
         logger.debug("Output: %s", output)
         if output is not None:
             return output
+    if is_checked is False:
+        raise OsvCheckError(f"No command could check {path}")
     return None
 
 
@@ -894,7 +913,11 @@ class OSVAgent(
                             "Failed to read repository file %s: %s", file_path, error
                         )
                         continue
-                    scan_results = _run_osv(file_path.name, content)
+                    try:
+                        scan_results = _run_osv(file_path.name, content)
+                    except OsvCheckError as e:
+                        logger.warning("Could not check %s: %s", file_path, e)
+                        continue
 
                 if scan_results is None:
                     continue
@@ -986,7 +1009,13 @@ class OSVAgent(
             return
 
         for file_name in candidate_file_names:
-            scan_results = _run_osv(file_name, content)
+            try:
+                scan_results = _run_osv(file_name, content)
+            except OsvCheckError as e:
+                logger.warning("Could not check the file: %s", e)
+                if is_sbom is True:
+                    self._report_failed_sbom_check()
+                continue
             if scan_results is not None:
                 logger.info(
                     "Found valid name for file: %s in path: %s", file_name, path
@@ -1004,6 +1033,20 @@ class OSVAgent(
 
         if is_sbom is True:
             self._emit_end_of_life(message, content)
+
+    def _report_failed_sbom_check(self) -> None:
+        """Record on the scan that the SBOM could not be checked, when the reporting engine arguments are set."""
+        url = self.args.get("api_reporting_engine_base_url")
+        api_key = self.args.get("reporting_engine_api_key")
+        scan_id = self.args.get("reference_scan_id")
+        if url is None or api_key is None or scan_id is None:
+            logger.warning(
+                "The SBOM could not be checked and the reporting engine arguments are missing."
+            )
+            return
+        reporting_engine_api.report_failed_sbom_check(
+            url=str(url), api_key=str(api_key), scan_id=int(scan_id)
+        )
 
     def _process_fingerprint_library(self, message: m.Message) -> None:
         """Process a file or service library fingerprint."""
@@ -1124,20 +1167,28 @@ def _run_command(command: list[str] | str) -> str | None:
     """Run OSV command on the provided file
     Args:
         command to run
+
+    Returns:
+        The output of the command when it has results, None when the file was checked and has none.
+
+    Raises:
+        OsvCheckError: The command did not run to its end or OSV scanner could not check the file.
     """
     try:
         output = subprocess.run(command, capture_output=True, text=True, check=False)
-    except (subprocess.CalledProcessError, UnicodeDecodeError) as e:
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as e:
         logger.error(
             "An error occurred while running the command. Error message: %s", e
         )
-        return None
-    except subprocess.TimeoutExpired:
+        raise OsvCheckError(str(e)) from e
+    except subprocess.TimeoutExpired as e:
         logger.warning("Timeout occurred while running command")
-        return None
+        raise OsvCheckError(str(e)) from e
     results = output.stdout
     if _is_valid_osv_result(results) is False:
         logger.warning("OSV scan returned no results for command %s", command)
+        if output.returncode not in OSV_CHECKED_EXIT_CODES:
+            raise OsvCheckError(f"OSV scanner exited with code {output.returncode}")
         return None
     return results
 

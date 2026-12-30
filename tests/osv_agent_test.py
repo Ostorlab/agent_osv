@@ -3014,3 +3014,112 @@ def testAgentOSV_whenFileIsLockFile_doesNotReportEndOfLife(
     )
 
     assert len(agent_mock) == 0
+
+
+def _run_scanner(
+    command: list[str], lockfile_code: int, sbom_code: int, **kwargs: Any
+) -> subprocess.CompletedProcess[str]:
+    """Mock an OSV scanner that has no results and exits with a code per command."""
+    code = lockfile_code if "--lockfile" in command else sbom_code
+    return subprocess.CompletedProcess(command, code, '{"results":[]}', None)
+
+
+@pytest.mark.parametrize(
+    "scanner_behaviour",
+    [
+        functools.partial(_run_scanner, lockfile_code=127, sbom_code=127),
+        functools.partial(_run_scanner, lockfile_code=129, sbom_code=130),
+        FileNotFoundError("osv-scanner"),
+        subprocess.TimeoutExpired("osv-scanner", 1),
+    ],
+)
+def testProcess_whenSbomCannotBeChecked_recordsFailedSbomCheckOnScan(
+    test_agent_with_reporting_engine: osv_agent.OSVAgent,
+    scan_message_sbom_file: message.Message,
+    scanner_behaviour: Callable[..., Any] | Exception,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+) -> None:
+    """An SBOM that no command can check is recorded on the scan."""
+    mocker.patch("subprocess.run", side_effect=scanner_behaviour)
+    requests_mock.post("https://reporting.test/apis/robot", json={"data": {}})
+
+    test_agent_with_reporting_engine.process(scan_message_sbom_file)
+
+    assert requests_mock.call_count == 1
+    assert requests_mock.last_request is not None
+    assert requests_mock.last_request.headers["X-API-KEY"] == "api-key"
+    body = requests_mock.last_request.json()
+    assert "addScanStatus" in body["query"]
+    assert body["variables"] == {"scanId": 42, "key": "sbom_check", "value": "failed"}
+    assert len(agent_mock) == 1
+
+
+@pytest.mark.parametrize(
+    "lockfile_code, sbom_code", [(0, 0), (128, 128), (127, 128), (127, 0), (128, 127)]
+)
+def testProcess_whenACommandChecksTheSbom_doesNotRecordAFailure(
+    test_agent_with_reporting_engine: osv_agent.OSVAgent,
+    scan_message_sbom_file: message.Message,
+    lockfile_code: int,
+    sbom_code: int,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+) -> None:
+    """One command checking the SBOM, with or without packages, is enough."""
+    mocker.patch(
+        "subprocess.run",
+        side_effect=functools.partial(
+            _run_scanner, lockfile_code=lockfile_code, sbom_code=sbom_code
+        ),
+    )
+
+    test_agent_with_reporting_engine.process(scan_message_sbom_file)
+
+    assert requests_mock.call_count == 0
+
+
+def testProcess_whenLockFileCannotBeChecked_doesNotRecordAFailure(
+    test_agent_with_reporting_engine: osv_agent.OSVAgent,
+    scan_message_file: message.Message,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+) -> None:
+    """Only SBOM files are recorded as failed."""
+    mocker.patch(
+        "subprocess.run",
+        side_effect=functools.partial(_run_scanner, lockfile_code=127, sbom_code=127),
+    )
+
+    test_agent_with_reporting_engine.process(scan_message_file)
+
+    assert requests_mock.call_count == 0
+    assert len(agent_mock) == 0
+
+
+def testProcess_whenReportingEngineArgumentsAreMissing_onlyLogs(
+    test_agent: osv_agent.OSVAgent,
+    scan_message_sbom_file: message.Message,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An agent without the reporting engine arguments only logs the failure."""
+    mocker.patch(
+        "subprocess.run",
+        side_effect=functools.partial(_run_scanner, lockfile_code=127, sbom_code=127),
+    )
+
+    test_agent.process(scan_message_sbom_file)
+
+    assert requests_mock.call_count == 0
+    assert "reporting engine arguments are missing" in caplog.text
+    assert len(agent_mock) == 1
