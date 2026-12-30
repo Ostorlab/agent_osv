@@ -24,10 +24,16 @@ ADD_SCAN_STATUS_MUTATION = """
 """
 
 
+class ServerError(requests.HTTPError):
+    """The reporting engine answered with a 5xx status."""
+
+
 @tenacity.retry(
     stop=stop.stop_after_attempt(NUMBER_RETRIES),
     wait=wait.wait_fixed(WAIT_BETWEEN_RETRIES),
-    retry=tenacity.retry_if_exception_type(requests.RequestException),
+    retry=tenacity.retry_if_exception_type(
+        (requests.ConnectionError, requests.Timeout, ServerError)
+    ),
     reraise=True,
 )
 def _post(url: str, api_key: str, variables: dict[str, Any]) -> requests.Response:
@@ -42,6 +48,8 @@ def _post(url: str, api_key: str, variables: dict[str, Any]) -> requests.Respons
         headers={"X-API-KEY": api_key},
         timeout=REQUEST_TIMEOUT,
     )
+    if response.status_code >= 500:
+        raise ServerError(f"Server error {response.status_code}", response=response)
     response.raise_for_status()
     return response
 
@@ -60,9 +68,17 @@ def report_failed_sbom_check(url: str, api_key: str, scan_id: int) -> None:
     except (requests.RequestException, ValueError) as e:
         logger.error("Could not report the failed SBOM check of %s: %s", scan_id, e)
         return
-    if "errors" in response_data:
+    if isinstance(response_data, dict) is False:
+        logger.error(
+            "Unexpected answer to the failed SBOM check of %s: %s",
+            scan_id,
+            response_data,
+        )
+        return
+    errors = response_data.get("errors")
+    if errors is not None and errors != []:
         logger.error(
             "Reporting engine rejected the failed SBOM check of %s: %s",
             scan_id,
-            response_data["errors"],
+            errors,
         )

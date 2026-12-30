@@ -1,5 +1,7 @@
 """Tests of the statuses the agent records on the reporting engine."""
 
+import logging
+import pathlib
 import subprocess
 from typing import Any
 
@@ -19,34 +21,83 @@ def _run_failing_scanner(
     return subprocess.CompletedProcess(command, 127, '{"results":[]}', None)
 
 
+def _count_logged_errors(caplog: pytest.LogCaptureFixture) -> int:
+    """Count the errors logged by the reporting engine calls."""
+    return len(
+        [
+            record
+            for record in caplog.records
+            if record.name == "agent.api_manager.reporting_engine_api"
+            and record.levelno == logging.ERROR
+        ]
+    )
+
+
 @pytest.mark.parametrize(
-    "response",
+    "response, expected_calls",
     [
-        {"exc": requests.ConnectionError},
-        {"status_code": 500},
-        {"text": "not json"},
-        {"json": {"errors": [{"message": "denied"}]}},
+        ({"exc": requests.ConnectionError}, 3),
+        ({"exc": requests.ConnectTimeout}, 3),
+        ({"exc": requests.ReadTimeout}, 3),
+        ({"status_code": 500}, 3),
+        ({"status_code": 503}, 3),
+        ({"status_code": 400}, 1),
+        ({"status_code": 403}, 1),
+        ({"text": "not json"}, 1),
+        ({"text": "null"}, 1),
+        ({"json": ["errors"]}, 1),
+        ({"json": {"errors": [{"message": "denied"}]}}, 1),
     ],
 )
-def testProcess_whenRecordingTheFailureFails_logsAndStillReportsEndOfLife(
+def testProcess_whenRecordingTheFailureFails_retriesTransientFailuresAndLogsOnce(
     test_agent_with_reporting_engine: osv_agent.OSVAgent,
     scan_message_sbom_file: message.Message,
     response: dict[str, Any],
+    expected_calls: int,
     agent_mock: list[message.Message],
     agent_persist_mock: dict[str | bytes, str | bytes],
     mocker: plugin.MockerFixture,
     requests_mock: rq_mock.mocker.Mocker,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
 ) -> None:
     """A failed call to the reporting engine does not stop the processing."""
-    mocker.patch(
-        "subprocess.run",
-        side_effect=_run_failing_scanner,
-    )
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("subprocess.run", side_effect=_run_failing_scanner)
     mocker.patch("time.sleep")
     requests_mock.post("https://reporting.test/apis/robot", **response)
 
     test_agent_with_reporting_engine.process(scan_message_sbom_file)
 
+    assert requests_mock.call_count == expected_calls
+    assert _count_logged_errors(caplog) == 1
     assert "failed SBOM check of 42" in caplog.text
     assert len(agent_mock) == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"data": {}}, {"data": {}, "errors": None}, {"data": {}, "errors": []}],
+)
+def testProcess_whenReportingEngineAnswersWithoutErrors_logsNoError(
+    test_agent_with_reporting_engine: osv_agent.OSVAgent,
+    scan_message_sbom_file: message.Message,
+    answer: dict[str, Any],
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    requests_mock: rq_mock.mocker.Mocker,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """A null or empty list of errors is not a rejection."""
+    monkeypatch.chdir(tmp_path)
+    mocker.patch("subprocess.run", side_effect=_run_failing_scanner)
+    requests_mock.post("https://reporting.test/apis/robot", json=answer)
+
+    test_agent_with_reporting_engine.process(scan_message_sbom_file)
+
+    assert requests_mock.call_count == 1
+    assert _count_logged_errors(caplog) == 0

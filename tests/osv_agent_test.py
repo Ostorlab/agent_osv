@@ -3041,8 +3041,11 @@ def testProcess_whenSbomCannotBeChecked_recordsFailedSbomCheckOnScan(
     agent_persist_mock: dict[str | bytes, str | bytes],
     mocker: plugin.MockerFixture,
     requests_mock: rq_mock.mocker.Mocker,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
 ) -> None:
     """An SBOM that no command can check is recorded on the scan."""
+    monkeypatch.chdir(tmp_path)
     mocker.patch("subprocess.run", side_effect=scanner_behaviour)
     requests_mock.post("https://reporting.test/apis/robot", json={"data": {}})
 
@@ -3069,8 +3072,11 @@ def testProcess_whenACommandChecksTheSbom_doesNotRecordAFailure(
     agent_persist_mock: dict[str | bytes, str | bytes],
     mocker: plugin.MockerFixture,
     requests_mock: rq_mock.mocker.Mocker,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
 ) -> None:
     """One command checking the SBOM, with or without packages, is enough."""
+    monkeypatch.chdir(tmp_path)
     mocker.patch(
         "subprocess.run",
         side_effect=functools.partial(
@@ -3090,8 +3096,11 @@ def testProcess_whenLockFileCannotBeChecked_doesNotRecordAFailure(
     agent_persist_mock: dict[str | bytes, str | bytes],
     mocker: plugin.MockerFixture,
     requests_mock: rq_mock.mocker.Mocker,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
 ) -> None:
     """Only SBOM files are recorded as failed."""
+    monkeypatch.chdir(tmp_path)
     mocker.patch(
         "subprocess.run",
         side_effect=functools.partial(_run_scanner, lockfile_code=127, sbom_code=127),
@@ -3110,9 +3119,12 @@ def testProcess_whenReportingEngineArgumentsAreMissing_onlyLogs(
     agent_persist_mock: dict[str | bytes, str | bytes],
     mocker: plugin.MockerFixture,
     requests_mock: rq_mock.mocker.Mocker,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An agent without the reporting engine arguments only logs the failure."""
+    monkeypatch.chdir(tmp_path)
     mocker.patch(
         "subprocess.run",
         side_effect=functools.partial(_run_scanner, lockfile_code=127, sbom_code=127),
@@ -3123,3 +3135,69 @@ def testProcess_whenReportingEngineArgumentsAreMissing_onlyLogs(
     assert requests_mock.call_count == 0
     assert "reporting engine arguments are missing" in caplog.text
     assert len(agent_mock) == 1
+
+
+def testProcess_whenScannerRunsTooLong_stopsEachCommandAfterTheTimeout(
+    test_agent: osv_agent.OSVAgent,
+    scan_message_file: message.Message,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Both commands are bounded and a lock file that times out ends without findings."""
+    monkeypatch.chdir(tmp_path)
+    run_mock = mocker.patch(
+        "subprocess.run", side_effect=subprocess.TimeoutExpired("osv-scanner", 600)
+    )
+
+    test_agent.process(scan_message_file)
+
+    assert [call.kwargs["timeout"] for call in run_mock.call_args_list] == [600, 600]
+    assert len(agent_mock) == 0
+
+
+def testProcess_whenScannerTimesOutOnARepositoryFile_scansTheOtherFiles(
+    test_agent: osv_agent.OSVAgent,
+    agent_mock: list[message.Message],
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    repository_asset_message: message.Message,
+    fake_osv_output: str,
+    mocker: plugin.MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """A timeout on one file of a repository does not end the scan of the repository."""
+    monkeypatch.chdir(tmp_path)
+    asset_path = tmp_path / utils.construct_repository_asset_directory_name(
+        "https://github.com/org/repo.git",
+        "a1a10cdbc6551ba359169a3033f193b7f8c1b95d",
+    )
+    asset_path.mkdir()
+    for file_name in ("package-lock.json", "yarn.lock"):
+        (asset_path / file_name).write_text("{}", encoding="utf-8")
+    mocker.patch("agent.osv_agent.ASSETS_CODE_PATH", str(tmp_path))
+    run_mock = mocker.patch(
+        "subprocess.run",
+        side_effect=functools.partial(
+            _run_slow_scanner, slow_file_name="yarn.lock", output=fake_osv_output
+        ),
+    )
+
+    test_agent.process(repository_asset_message)
+
+    assert {call.args[0][-1] for call in run_mock.call_args_list} == {
+        "package-lock.json",
+        "yarn.lock",
+    }
+    assert len(agent_mock) > 0
+
+
+def _run_slow_scanner(
+    command: list[str], slow_file_name: str, output: str, **kwargs: Any
+) -> subprocess.CompletedProcess[str]:
+    """Mock an OSV scanner that times out on one file and finds vulnerabilities in the others."""
+    if command[-1] == slow_file_name:
+        raise subprocess.TimeoutExpired(command, 600)
+    return subprocess.CompletedProcess(command, 1, output, None)

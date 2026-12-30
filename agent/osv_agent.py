@@ -130,6 +130,7 @@ FILE_TYPE_BLACKLIST = (
 )
 
 OSV_CHECKED_EXIT_CODES = (0, 128)
+OSV_COMMAND_TIMEOUT_SECONDS = 600
 ASSETS_CODE_PATH = "/code"
 ASSET_DIRECTORY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 REPOSITORY_SELECTOR = "v3.asset.repository"
@@ -379,7 +380,7 @@ def _run_osv(path: str, content: bytes) -> str | None:
         try:
             output = _run_command(command)
         except OsvCheckError as e:
-            logger.warning("Command %s could not check the file: %s", command, e)
+            logger.debug("Command %s could not check the file: %s", command, e)
             continue
         is_checked = True
         logger.debug("Output: %s", output)
@@ -1175,7 +1176,13 @@ def _run_command(command: list[str] | str) -> str | None:
         OsvCheckError: The command did not run to its end or OSV scanner could not check the file.
     """
     try:
-        output = subprocess.run(command, capture_output=True, text=True, check=False)
+        output = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=OSV_COMMAND_TIMEOUT_SECONDS,
+        )
     except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as e:
         logger.error(
             "An error occurred while running the command. Error message: %s", e
