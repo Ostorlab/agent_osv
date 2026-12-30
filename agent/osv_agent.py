@@ -1195,9 +1195,11 @@ def _run_command(command: list[str] | str) -> str | None:
         raise OsvCheckError(str(e)) from e
     results = output.stdout
     if _is_valid_osv_result(results) is False:
-        logger.warning("OSV scan returned no results for command %s", command)
         if output.returncode not in OSV_CHECKED_EXIT_CODES:
-            raise OsvCheckError(f"OSV scanner exited with code {output.returncode}")
+            raise OsvCheckError(
+                f"OSV scanner exited with code {output.returncode}: {output.stderr.strip()}"
+            )
+        logger.debug("OSV scan returned no results for command %s", command)
         return None
     return results
 

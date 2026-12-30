@@ -18,7 +18,7 @@ def _run_failing_scanner(
     command: list[str], **kwargs: Any
 ) -> subprocess.CompletedProcess[str]:
     """Mock an OSV scanner that exits with a general error."""
-    return subprocess.CompletedProcess(command, 127, '{"results":[]}', None)
+    return subprocess.CompletedProcess(command, 127, '{"results":[]}', "scanner error")
 
 
 def _count_logged_errors(caplog: pytest.LogCaptureFixture) -> int:

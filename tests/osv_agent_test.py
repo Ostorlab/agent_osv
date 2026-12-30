@@ -3021,7 +3021,9 @@ def _run_scanner(
 ) -> subprocess.CompletedProcess[str]:
     """Mock an OSV scanner that has no results and exits with a code per command."""
     code = lockfile_code if "--lockfile" in command else sbom_code
-    return subprocess.CompletedProcess(command, code, '{"results":[]}', None)
+    return subprocess.CompletedProcess(
+        command, code, '{"results":[]}', f"scanner error {code}\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -3029,7 +3031,10 @@ def _run_scanner(
     [
         (
             functools.partial(_run_scanner, lockfile_code=127, sbom_code=127),
-            ["--lockfile: OSV scanner exited with code 127", "--sbom: OSV scanner"],
+            [
+                "--lockfile: OSV scanner exited with code 127: scanner error 127;",
+                "--sbom: OSV scanner",
+            ],
         ),
         (
             functools.partial(_run_scanner, lockfile_code=129, sbom_code=130),
@@ -3069,11 +3074,15 @@ def testProcess_whenSbomCannotBeChecked_recordsFailedSbomCheckOnScan(
     assert "addScanStatus" in body["query"]
     assert body["variables"] == {"scanId": 42, "key": "sbom_check", "value": "failed"}
     assert len(agent_mock) == 1
-    warning = next(
+    warnings = [
         record.getMessage()
         for record in caplog.records
-        if record.getMessage().startswith("Could not check the file") is True
-    )
+        if record.levelname == "WARNING"
+        and record.getMessage().startswith("Timeout occurred") is False
+    ]
+    assert len(warnings) == 1
+    warning = warnings[0]
+    assert warning.startswith("Could not check the file") is True
     assert all(reason in warning for reason in expected_reasons) is True
 
 
