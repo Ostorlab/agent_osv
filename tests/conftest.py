@@ -178,6 +178,56 @@ def test_agent(
 
 
 @pytest.fixture
+def scan_message_sbom_file() -> message.Message:
+    """Creates a v3.asset.file message of a CycloneDX SBOM with a component past its end of life."""
+    content = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "components": [
+            {"type": "library", "name": "django", "purl": "pkg:pypi/django@1.11.0"}
+        ],
+    }
+    return message.Message.from_data(
+        "v3.asset.file",
+        data={"content": json.dumps(content).encode(), "path": "upload.json"},
+    )
+
+
+@pytest.fixture()
+def test_agent_with_reporting_engine(
+    agent_persist_mock: dict[str | bytes, str | bytes],
+) -> osv_agent.OSVAgent:
+    """OSV agent configured to report to the reporting engine."""
+    with (pathlib.Path(__file__).parent.parent / "ostorlab.yaml").open() as yaml_o:
+        definition = agent_definitions.AgentDefinition.from_yaml(yaml_o)
+        settings = runtime_definitions.AgentSettings(
+            key="agent/ostorlab/osv",
+            bus_url="NA",
+            bus_exchange_topic="NA",
+            args=[
+                utils_definitions.Arg(
+                    name="api_reporting_engine_base_url",
+                    type="string",
+                    value=json.dumps("https://reporting.test/apis/robot").encode(),
+                ),
+                utils_definitions.Arg(
+                    name="reporting_engine_api_key",
+                    type="string",
+                    value=json.dumps("api-key").encode(),
+                ),
+                utils_definitions.Arg(
+                    name="reference_scan_id",
+                    type="number",
+                    value=json.dumps(42).encode(),
+                ),
+            ],
+            healthcheck_port=0,
+            redis_url="redis://guest:guest@localhost:6379",
+        )
+        return osv_agent.OSVAgent(definition, settings)
+
+
+@pytest.fixture
 def valid_lock_file_content() -> bytes:
     return b""""unicode-match-property-ecmascript": {
       "version": "1.0.4",
